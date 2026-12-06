@@ -124,8 +124,7 @@ graphify-out/202*/
 graphify-out/.graphify_labels.json.sig
 
 # ------------------------------------------------------------------------------
-# 9. Local-Only Academic/Presentation Artifacts (Kept on Disk, Excluded from Repo)
+# 9. Local-Only Academic Artifacts (Kept on Disk, Excluded from Repo)
 # ------------------------------------------------------------------------------
 docs/
-presentation/
 infographic/
