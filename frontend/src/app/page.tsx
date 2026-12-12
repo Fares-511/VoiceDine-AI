@@ -48,7 +48,7 @@ export default function DashboardPage() {
 
   return <AppShell><div className="space-y-6 max-w-6xl mx-auto">
     <section className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-      <div><h2 className="text-2xl font-bold tracking-tight">Today at a glance</h2><p className="text-sm text-slate-500">Calls, orders, and exceptions for {activeVenue?.name ?? 'your restaurant'}.</p></div>
+      <div><h2 className="text-2xl font-bold tracking-tight">Today at a glance</h2><p className="text-sm text-slate-500">Calls, orders, and exceptions — <bdi>{activeVenue?.name ?? 'your restaurant'}</bdi></p></div>
       <Link href="/orders" className="btn-ghost inline-flex items-center gap-1">View orders <ArrowRight size={15} /></Link>
     </section>
     {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</div>}

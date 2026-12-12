@@ -103,7 +103,7 @@ class MenuService:
         item.is_available = available
         await self.db.flush()
 
-        # Invalidate cache so AI context refreshes immediately
+        # Resolve restaurant_id before committing & broadcasting
         menu_result = await self.db.execute(
             select(Menu.restaurant_id)
             .join(MenuCategory)
@@ -111,6 +111,11 @@ class MenuService:
             .where(MenuItem.id == item_id)
         )
         restaurant_id = menu_result.scalar_one_or_none()
+        item_name = getattr(item, "name", "")
+
+        # Commit BEFORE invalidating caches and broadcasting so concurrent readers see updated state
+        await self.db.commit()
+
         if restaurant_id:
             await invalidate_menu_cache(str(restaurant_id))
             MenuRAGEngine.invalidate_restaurant_index(str(restaurant_id))
@@ -119,7 +124,7 @@ class MenuService:
                 event_type="ITEM_86D",
                 data={
                     "item_id": str(item_id),
-                    "name": getattr(item, "name", ""),
+                    "name": item_name,
                     "is_available": available,
                     "restaurant_id": str(restaurant_id),
                 },

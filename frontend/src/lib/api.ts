@@ -67,6 +67,25 @@ export interface KdsSnapshotMessage {
   orders: any[];
 }
 
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export interface AuthSessionInfo {
+  isAuthenticated: boolean;
+  isDemo: boolean;
+  role: string | null;
+  isManager: boolean;
+}
+
 export class ApiClient {
   private static token: string | null = null;
   private static inFlightRequests = new Map<string, Promise<any>>();
@@ -77,6 +96,7 @@ export class ApiClient {
     this.token = token;
     if (typeof window !== 'undefined') {
       localStorage.setItem('auth_token', token);
+      window.dispatchEvent(new CustomEvent('auth_changed'));
     }
   }
 
@@ -92,6 +112,32 @@ export class ApiClient {
     this.token = null;
     if (typeof window !== 'undefined') {
       localStorage.removeItem('auth_token');
+      window.dispatchEvent(new CustomEvent('auth_changed'));
+    }
+  }
+
+  static getAuthInfo(): AuthSessionInfo {
+    const token = this.getToken();
+    if (!token || !this.isTokenUsable(token)) {
+      return { isAuthenticated: false, isDemo: true, role: null, isManager: false };
+    }
+    const payload = this.decodeJwtPayload(token);
+    const role = typeof payload?.role === 'string' ? payload.role : null;
+    const isDemo =
+      payload?.sub === 'demo-session' ||
+      payload?.is_demo === true ||
+      payload?.type === 'demo_session' ||
+      (role !== null && role.toLowerCase().includes('demo'));
+    const normRole = (role || '').toLowerCase();
+    const isManager =
+      !isDemo &&
+      ['platform_admin', 'super_admin', 'restaurant_owner', 'owner', 'restaurant_manager', 'manager'].includes(normRole);
+    return { isAuthenticated: true, isDemo, role, isManager };
+  }
+
+  static requestManagerLogin(reason: string, onSuccess?: () => void) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('require_manager_login', { detail: { reason, onSuccess } }));
     }
   }
 
@@ -232,7 +278,11 @@ export class ApiClient {
 
         if (!res.ok) {
           const errorData = await res.json().catch(() => ({ detail: res.statusText }));
-          throw new Error(errorData.detail || `Request failed with status ${res.status}`);
+          const detail =
+            typeof errorData?.detail === 'string'
+              ? errorData.detail
+              : `Request failed with status ${res.status}`;
+          throw new ApiError(res.status, detail);
         }
 
         return await res.json();

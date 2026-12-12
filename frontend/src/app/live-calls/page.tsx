@@ -196,6 +196,18 @@ function mergeItemModifiersAndNotes(rawModifiers: any, rawInstructions?: string 
   return merged;
 }
 
+function formatPaymentMethod(raw?: string | null): string {
+  if (!raw) return DEFAULT_PAYMENT_LABEL;
+  const norm = String(raw).trim().toUpperCase();
+  if (norm === 'PAY_AT_PICKUP' || norm === 'CASH_ON_DELIVERY' || norm === 'CASH' || norm === 'PAY_ON_DELIVERY') {
+    return DEFAULT_PAYMENT_LABEL;
+  }
+  if (norm === 'CARD' || norm === 'STRIPE' || norm === 'STRIPE_SMS' || norm === 'ONLINE') {
+    return 'رابط دفع إلكتروني (SMS)';
+  }
+  return String(raw);
+}
+
 function mapOrderPayloadToDraft(order: any): OrderDraft {
   const rawType = order?.order_type ? String(order.order_type).toLowerCase() : 'pickup';
   const mappedItems: DraftItem[] = Array.isArray(order?.items)
@@ -222,7 +234,7 @@ function mapOrderPayloadToDraft(order: any): OrderDraft {
     deliveryFee: Number(order?.delivery_fee ?? 0) || 0,
     discountAmount: Number(order?.discount_amount ?? 0) || 0,
     total: Number(order?.total ?? 0) || 0,
-    paymentMethod: order?.payment_method || DEFAULT_PAYMENT_LABEL,
+    paymentMethod: formatPaymentMethod(order?.payment_method),
   };
 }
 
@@ -2191,25 +2203,31 @@ export default function LivePhoneCallingPage() {
     <AppShell>
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Top Telephony Banner */}
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-[#121422] via-[#16192e] to-[#121422] border border-white/10 backdrop-blur-xl">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+            <div className="h-10 w-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
               <PhoneCall className="h-5 w-5 animate-pulse" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-bold text-white tracking-tight">🍽️ {activeVenue.name}</h2>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <h2 className="text-sm font-bold text-slate-900 tracking-tight">🍽️ <bdi>{activeVenue.name}</bdi></h2>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   <span>خط الطلبات المباشر</span>
                 </span>
-                <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-800/80 text-slate-300 border border-slate-700 flex items-center gap-1.5">
-                  <Volume2 className="h-3 w-3 text-emerald-400" />
-                  <span>المساعد الذكي الصوتي لـ VoiceDine</span>
+                <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 flex items-center gap-1.5">
+                  <Volume2 className="h-3 w-3 text-emerald-600" />
+                  <span>المساعد الذكي الصوتي — <bdi dir="ltr">VoiceDine</bdi></span>
                 </span>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {[activeVenue.address, activeVenue.phone ? `هاتف: ${activeVenue.phone}` : ''].filter(Boolean).join(' • ') || 'خدمة الطلبات الهاتفية المباشرة'}
+              <p className="text-xs text-slate-500 mt-0.5" dir="auto">
+                {activeVenue.address || 'خدمة الطلبات الهاتفية المباشرة'}
+                {activeVenue.phone ? (
+                  <>
+                    {' • هاتف: '}
+                    <span dir="ltr" className="font-mono">{activeVenue.phone}</span>
+                  </>
+                ) : null}
               </p>
             </div>
           </div>
@@ -2218,30 +2236,34 @@ export default function LivePhoneCallingPage() {
             {/* Latency & SLA Telemetry Pill (Feature 21) */}
             {turnLatency ? (
               <div
-                className={`px-3 py-1.5 rounded-xl border text-xs font-mono font-bold flex items-center gap-2 ${
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
                   turnLatency.isSub700
-                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
                 }`}
               >
                 <span className="flex items-center gap-1">
                   <span>الاستجابة:</span>
-                  <span className="text-white">{turnLatency.totalMs}ms</span>
+                  <span dir="ltr" className="font-mono font-bold">{turnLatency.totalMs}ms</span>
                 </span>
                 <span>•</span>
                 <span className="text-[10px]">
-                  {turnLatency.isSub700 ? '✓ يطابق الهدف (<700ms)' : '⚠ تجاوز الهدف (<700ms)'}
+                  {turnLatency.isSub700 ? (
+                    <>✓ يطابق الهدف (<span dir="ltr" className="font-mono">&lt; 700ms</span>)</>
+                  ) : (
+                    <>⚠ تجاوز الهدف (<span dir="ltr" className="font-mono">&lt; 700ms</span>)</>
+                  )}
                 </span>
                 {turnLatency.serverMs != null && (
-                  <span className="text-[10px] text-slate-400 font-normal hidden sm:inline">
-                    (سيرفر: {turnLatency.serverMs}ms)
+                  <span className="text-[10px] text-slate-600 font-normal hidden sm:inline">
+                    (سيرفر: <span dir="ltr" className="font-mono">{turnLatency.serverMs}ms</span>)
                   </span>
                 )}
               </div>
             ) : (
-              <div className="px-3 py-1.5 rounded-xl border border-white/10 bg-white/5 text-xs text-slate-400 flex items-center gap-1.5 font-mono">
+              <div className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600 flex items-center gap-1.5">
                 <span>مستهدف سرعة الرد:</span>
-                <span className="text-emerald-400 font-bold">&lt; 700ms</span>
+                <span dir="ltr" className="text-emerald-700 font-mono font-bold">&lt; 700ms</span>
                 <span className="text-[10px] text-slate-500 hidden sm:inline">(في انتظار التحدث)</span>
               </div>
             )}
@@ -2250,7 +2272,7 @@ export default function LivePhoneCallingPage() {
             <button
               onClick={handleResetSession}
               title="إعادة تعيين الجلسة والطلب (1-Click Reset)"
-              className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 border border-white/10 hover:border-rose-500/30 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">إعادة ضبط</span>
@@ -2259,12 +2281,12 @@ export default function LivePhoneCallingPage() {
         </div>
 
         {/* ── Main Two-Column Layout: Smartphone Handset (Left) + Thermal POS Receipt (Right) ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
           {/* ═══════════════════════════════════════════════════
-              LEFT COLUMN: THE SMARTPHONE HANDSET (7 Columns)
+              LEFT COLUMN: THE SMARTPHONE HANDSET (6 Columns)
           ═══════════════════════════════════════════════════════ */}
-          <div className="lg:col-span-7 flex justify-center">
-            <div className="w-full max-w-[420px] phone-chassis overflow-hidden flex flex-col h-[780px] select-none">
+          <div className="md:col-span-6 flex justify-center">
+            <div data-dark-surface="true" className="w-full max-w-[420px] phone-chassis overflow-hidden flex flex-col h-[780px] select-none">
               {/* Dynamic Island & Phone Top Hardware */}
               <div className="pt-3 px-6 flex items-center justify-between z-20">
                 <div className="text-[11px] font-semibold text-white tracking-wide font-mono">
@@ -2337,6 +2359,8 @@ export default function LivePhoneCallingPage() {
 
                     <button
                       onClick={handleStartCall}
+                      aria-label="بدء المكالمة"
+                      title="بدء المكالمة"
                       className="h-16 w-16 rounded-full call-btn-accept flex items-center justify-center text-white shadow-xl"
                     >
                       <PhoneCall className="h-7 w-7" />
@@ -2693,12 +2717,14 @@ export default function LivePhoneCallingPage() {
                         dir="auto"
                         value={inputSpeech}
                         onChange={(e) => setInputSpeech(e.target.value)}
-                        placeholder="تحدث بالمايك مباشرة، أو اكتب طلبك هنا..."
-                        className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                        placeholder="تحدث بالمايك أو اكتب طلبك..."
+                        className="flex-1 min-w-0 bg-white/10 border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
                       />
 
                       <button
                         type="submit"
+                        aria-label="إرسال الطلب"
+                        title="إرسال الطلب"
                         disabled={!inputSpeech.trim() || isLoading}
                         className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-40 flex-shrink-0"
                       >
@@ -2810,26 +2836,26 @@ export default function LivePhoneCallingPage() {
           </div>
 
           {/* ═══════════════════════════════════════════════════
-              RIGHT COLUMN: LIVE POS THERMAL TICKET (5 Columns)
+              RIGHT COLUMN: LIVE POS THERMAL TICKET (6 Columns)
           ═══════════════════════════════════════════════════════ */}
-          <div className="lg:col-span-5 space-y-4">
+          <div className="md:col-span-6 space-y-4">
             {/* Caller CRM & Memory Profile Card (caller-crm-and-memory skill) */}
             {callerProfile && (
-              <div className="glass-card p-3.5 border border-emerald-500/30 bg-gradient-to-r from-emerald-950/40 via-teal-950/30 to-slate-900/40 rounded-2xl space-y-2.5 shadow-lg">
-                <div className="flex items-center justify-between">
+              <div className="glass-card p-3.5 border border-emerald-200 bg-emerald-50/60 rounded-2xl space-y-2.5 shadow-sm">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2.5">
-                    <div className="h-8 w-8 rounded-full bg-gradient-to-tr from-emerald-500 to-teal-500 flex items-center justify-center text-white font-bold text-xs shadow-md">
+                    <div className="h-8 w-8 rounded-full bg-emerald-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
                       {callerProfile.name ? callerProfile.name.charAt(0) : 'C'}
                     </div>
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-2">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                         <span>{callerProfile.name}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200">
                           عميل دائم • {callerProfile.order_count || 1} طلبات
                         </span>
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        الوجبة المفضلة: <span className="text-slate-200 font-semibold">{callerProfile.favorite_item}</span>
+                      <div className="text-[10px] text-slate-600 mt-0.5">
+                        الوجبة المفضلة: <span className="text-slate-900 font-semibold">{callerProfile.favorite_item}</span>
                       </div>
                     </div>
                   </div>
@@ -2844,7 +2870,7 @@ export default function LivePhoneCallingPage() {
                         handleSendMessage(`عايز الأوردر المعتاد بتاعي: ${callerProfile.favorite_item}`);
                       }}
                       disabled={isLoading}
-                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] transition flex items-center gap-1 shadow-md disabled:opacity-40"
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition flex items-center gap-1 shadow-sm disabled:opacity-40 whitespace-nowrap"
                       title="طلب الأوردر المعتاد للعميل"
                     >
                       <Sparkles className="h-3 w-3" />
@@ -2854,8 +2880,8 @@ export default function LivePhoneCallingPage() {
                 </div>
 
                 {callerProfile.allergy && callerProfile.allergy !== 'None' && callerProfile.allergy !== 'None recorded' && (
-                  <div className="flex items-center gap-2 text-[10px] font-bold text-rose-300 bg-rose-500/10 border border-rose-500/20 px-3 py-1.5 rounded-xl">
-                    <AlertTriangle className="h-3.5 w-3.5 text-rose-400 flex-shrink-0" />
+                  <div className="flex items-center gap-2 text-[10px] font-bold text-rose-800 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-600 flex-shrink-0" />
                     <span>تنبيه حساسية: {callerProfile.allergy} (يُرجى إبلاغ المطبخ)</span>
                   </div>
                 )}
@@ -2866,15 +2892,15 @@ export default function LivePhoneCallingPage() {
             {/* Authentic Thermal Paper POS Receipt */}
             <div className="relative pt-3 pb-3">
 
-              <div className="thermal-receipt p-6 rounded-sm space-y-4 text-xs font-mono select-none">
+              <div className="thermal-receipt p-6 rounded-sm space-y-4 text-xs font-sans select-none">
                 <div className="receipt-zigzag-top" />
 
                 {/* Receipt Header */}
                 <div className="text-center space-y-1 pb-3 border-b-2 border-dashed border-gray-400">
-                  <div className="text-base font-black tracking-wider uppercase">{activeVenue.name}</div>
-                  {activeVenue.address ? <div className="text-[11px] text-gray-700 font-bold uppercase">{activeVenue.address}</div> : null}
-                  {activeVenue.phone ? <div className="text-[10px] text-gray-600">TEL: {activeVenue.phone}</div> : null}
-                  <div className="text-[10px] text-gray-800 font-bold uppercase pt-1">
+                  <div className="text-base font-black" dir="auto">{activeVenue.name}</div>
+                  {activeVenue.address ? <div className="text-[11px] text-gray-700 font-bold" dir="auto">{activeVenue.address}</div> : null}
+                  {activeVenue.phone ? <div className="text-[10px] text-gray-600 font-mono" dir="ltr">TEL: {activeVenue.phone}</div> : null}
+                  <div className="text-[10px] text-gray-800 font-bold font-mono uppercase pt-1">
                     OFFICIAL KITCHEN DISPATCH TICKET
                   </div>
                 </div>
@@ -2927,14 +2953,17 @@ export default function LivePhoneCallingPage() {
                   ) : (
                     orderDraft.items.map((item, idx) => (
                       <div key={item.id || idx} className="space-y-0.5">
-                        <div className="flex justify-between font-bold gap-2">
-                          <span dir="auto">
-                            {item.quantity}x {item.name} {item.size ? `(${item.size})` : ''}
-                          </span>
-                          <span className="shrink-0">{formatEGP(item.price || item.unit_price * item.quantity)}</span>
+                        <div className="flex items-start justify-between font-bold gap-2">
+                          <div className="flex items-start gap-1.5 min-w-0">
+                            <span dir="ltr" className="font-mono shrink-0">{item.quantity}x</span>
+                            <span dir="auto" className="font-sans">
+                              {item.name} {item.size ? `(${item.size})` : ''}
+                            </span>
+                          </div>
+                          <span dir="ltr" className="font-mono shrink-0">{formatEGP(item.price || item.unit_price * item.quantity)}</span>
                         </div>
                         {item.modifiers && item.modifiers.length > 0 && (
-                          <div dir="auto" className="pr-3 pl-3 text-[11px] font-semibold text-amber-900/90 space-y-0.5">
+                          <div dir="auto" className="pr-3 pl-3 text-[11px] font-sans font-semibold text-amber-900/90 space-y-0.5">
                             {item.modifiers.map((mod, mi) => (
                               <div key={mi}>• {mod}</div>
                             ))}
@@ -2973,7 +3002,7 @@ export default function LivePhoneCallingPage() {
                   </div>
                   <div className="flex justify-between text-[10px] text-gray-600 pt-1">
                     <span>طريقة الدفع:</span>
-                    <span className="font-bold text-amber-700">{orderDraft.paymentMethod || DEFAULT_PAYMENT_LABEL}</span>
+                    <span className="font-bold text-amber-700">{formatPaymentMethod(orderDraft.paymentMethod)}</span>
                   </div>
                 </div>
 

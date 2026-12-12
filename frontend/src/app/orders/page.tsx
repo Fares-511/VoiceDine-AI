@@ -633,30 +633,45 @@ export default function KitchenDisplaySystemPage() {
       <div className="flex flex-col h-full overflow-hidden bg-[#0a0b10] text-slate-100">
         {error && <div className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
         {/* KDS Header & Station Routing Bar */}
-        <header className="px-6 py-4 border-b border-white/10 bg-[#0d0f18]/80 backdrop-blur-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center shadow-lg shadow-orange-500/20">
-                <Flame className="h-4 w-4 text-white" />
+        <header className="px-5 py-4 border-b border-white/10 bg-[#0d0f18]/80 backdrop-blur-xl flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-xl bg-amber-500 flex items-center justify-center shadow-sm shrink-0">
+                  <Flame className="h-4 w-4 text-white" />
+                </div>
+                <h1 className="text-lg font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
+                  <span>Kitchen Display System (KDS)</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-semibold">
+                    <bdi>{activeVenue?.name || 'All Venues'}</bdi>
+                  </span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    [SIMULATED KDS]
+                  </span>
+                </h1>
               </div>
-              <h1 className="text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
-                Kitchen Display System (KDS)
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-semibold">
-                  {activeVenue?.name || 'All Venues'}
-                </span>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                  [SIMULATED KDS]
-                </span>
-              </h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Live bump screen for line cooks and expeditors • Real-time station routing &amp; prep timers
+              </p>
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Live bump screen for line cooks and expeditors • Real-time station routing & prep timers
-            </p>
+
+            {isWsConnected ? (
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                Live Pub/Sub (&lt;50ms)
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                Polling Fallback
+              </span>
+            )}
           </div>
 
-          {/* Station Tabs */}
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/10">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Station Tabs */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/10">
             <button
               onClick={() => setActiveStation('all')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
@@ -742,7 +757,7 @@ export default function KitchenDisplaySystemPage() {
 
             <button
               onClick={() => setAutoRefresh(!autoRefresh)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition ${
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition whitespace-nowrap ${
                 autoRefresh
                   ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                   : 'bg-white/[0.05] border-white/10 text-slate-400'
@@ -751,18 +766,7 @@ export default function KitchenDisplaySystemPage() {
               <span className={`h-1.5 w-1.5 rounded-full ${autoRefresh ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
               Auto-Sync
             </button>
-
-            {isWsConnected ? (
-              <span className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                Live Pub/Sub (&lt;50ms)
-              </span>
-            ) : (
-              <span className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-lg">
-                <span className="h-2 w-2 rounded-full bg-amber-400" />
-                Polling Fallback
-              </span>
-            )}
+          </div>
           </div>
         </header>
 
@@ -1100,48 +1104,61 @@ function ThermalTicketModal({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-      <div className="relative w-full max-w-sm rounded-2xl bg-[#0e101a] border border-white/20 p-6 shadow-2xl space-y-4">
-        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="ESC/POS Thermal Kitchen Ticket"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm"
+    >
+      <div className="relative w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2">
-            <Printer className="h-4 w-4 text-indigo-400" />
-            <h3 className="font-bold text-white text-sm">ESC/POS Thermal Kitchen Ticket</h3>
+            <Printer className="h-4 w-4 text-indigo-600" />
+            <h3 className="font-bold text-slate-900 text-sm">ESC/POS Thermal Kitchen Ticket</h3>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
+          <button
+            type="button"
+            aria-label="Close thermal ticket preview"
+            onClick={onClose}
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Paper Receipt Monospaced Simulation */}
-        <div className="p-4 rounded-xl bg-[#fafafa] text-black font-mono text-[11px] leading-tight space-y-2 shadow-inner select-all">
-          <div className="text-center font-bold text-sm uppercase">{venue?.name || 'VOICEDINE RESTAURANT'}</div>
-          {venue?.address && <div className="text-center text-[10px]">{venue.address}</div>}
-          {venue?.phone && <div className="text-center text-[10px]">{venue.phone}</div>}
+        {/* Paper Receipt Simulation */}
+        <div className="p-4 rounded-xl bg-[#fffdf8] text-black border border-slate-300 text-[11px] leading-relaxed space-y-2 shadow-inner select-all">
+          <div className="text-center font-bold text-sm" dir="auto">{venue?.name || 'VOICEDINE RESTAURANT'}</div>
+          {venue?.address && <div className="text-center text-[10px]" dir="auto">{venue.address}</div>}
+          {venue?.phone && <div className="text-center text-[10px] font-mono" dir="ltr">{venue.phone}</div>}
           <div className="border-b border-dashed border-black my-1.5" />
 
-          <div className="flex justify-between font-bold text-xs">
+          <div className="flex justify-between font-bold text-xs font-mono">
             <span>TICKET #{order.order_number}</span>
             <span>{order.order_type.toUpperCase()}</span>
           </div>
-          <div className="flex justify-between text-[10px]">
-            <span>GUEST: {order.customer_name}</span>
+          <div className="flex justify-between text-[10px] font-mono">
+            <span dir="auto">GUEST: {order.customer_name}</span>
             <span>{new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
           </div>
-          {order.customer_phone && <div className="text-[10px]">PHONE: {order.customer_phone}</div>}
+          {order.customer_phone && <div className="text-[10px] font-mono" dir="ltr">PHONE: {order.customer_phone}</div>}
           {order.delivery_address && <div dir="auto" className="text-[10px] font-bold">عنوان التوصيل: {order.delivery_address}</div>}
           <div className="border-b border-dashed border-black my-1.5" />
 
           {/* Items */}
-          <div className="space-y-1 py-1">
+          <div className="space-y-1.5 py-1">
             {order.items.map((it, i) => (
               <div key={i} className="space-y-0.5">
-                <div className="flex justify-between font-bold">
-                  <span>{it.qty || 1}x {it.name}</span>
-                  <span>{formatEGP(it.price)}</span>
+                <div className="flex items-start justify-between gap-2 font-bold">
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <span dir="ltr" className="font-mono shrink-0">{it.qty || 1}x</span>
+                    <span dir="auto" className="font-sans">{it.name}</span>
+                  </div>
+                  <span dir="ltr" className="font-mono shrink-0">{formatEGP(it.price)}</span>
                 </div>
                 {it.modifiers && it.modifiers.map((m, mI) => (
-                  <div key={mI} className="pl-3 text-[10px] font-semibold text-gray-700">
-                    * {m}
+                  <div key={mI} dir="auto" className="pl-4 text-[10px] font-semibold text-gray-700 font-sans">
+                    • {m}
                   </div>
                 ))}
               </div>

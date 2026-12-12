@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient, Venue } from '@/lib/api';
 
 interface VenueContextValue {
@@ -21,6 +21,7 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
   const [activeVenue, setActiveVenue] = useState<Venue | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const didInitRef = useRef(false);
 
   const refreshVenues = useCallback(async () => {
     setIsLoading(true);
@@ -42,7 +43,11 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  useEffect(() => { void refreshVenues(); }, [refreshVenues]);
+  useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
+    void refreshVenues();
+  }, [refreshVenues]);
 
   const selectVenue = useCallback((venue: Venue) => {
     setActiveVenue(venue);

@@ -69,18 +69,104 @@ main { padding: 28px 34px 40px; }
   .status-cancelled, .status-failed { background: var(--red-soft); color: var(--red); }
 }
 
-/* Compatibility layer while existing workflow components are progressively simplified. */
-main .text-white, main .text-slate-100, main .text-slate-200, main .text-slate-300 { color: var(--text) !important; }
-main .text-slate-400, main .text-slate-500 { color: var(--muted) !important; }
-main .text-indigo-300, main .text-indigo-400 { color: var(--blue-dark) !important; }
-main .text-emerald-300, main .text-emerald-400 { color: var(--teal) !important; }
-main .text-amber-300, main .text-amber-400 { color: var(--amber) !important; }
-main .text-rose-300, main .text-rose-400 { color: var(--red) !important; }
-main .bg-white\/\[0\.02\], main .bg-white\/\[0\.03\], main .bg-white\/\[0\.04\], main .bg-white\/\[0\.05\] { background-color: var(--surface-subtle) !important; }
-main .border-white\/5, main .border-white\/10, main .border-indigo-500\/20 { border-color: var(--border) !important; }
-main .bg-indigo-950\/20, main .bg-indigo-950\/30, main .bg-emerald-950\/30 { background: var(--surface-subtle) !important; }
-main [class*="bg-[#"] { background-color: var(--surface) !important; }
-main .bg-gradient-to-r, main .bg-gradient-to-br, main .bg-gradient-to-b { background-image: none !important; }
+/* Compatibility layer for light-surface dashboard cards while preserving solid colored buttons & dark-surface components */
+main :where(.text-white):not([class*="bg-indigo-"]):not([class*="bg-emerald-"]):not([class*="bg-orange-"]):not([class*="bg-amber-"]):not([class*="bg-cyan-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-red-"]):not([class*="bg-blue-"]):not([class*="bg-teal-"]):not([class*="bg-slate-8"]):not([class*="bg-slate-9"]):not(.call-btn-accept):not(.call-btn-reject):not(.btn-primary),
+main :where(.text-slate-100, .text-slate-200, .text-slate-300) { color: var(--text) !important; }
+main :where(.text-slate-400, .text-slate-500) { color: var(--muted) !important; }
+main :where(.text-indigo-300, .text-indigo-400) { color: var(--blue-dark) !important; }
+main :where(.text-emerald-300, .text-emerald-400) { color: var(--teal) !important; }
+main :where(.text-amber-300, .text-amber-400) { color: var(--amber) !important; }
+main :where(.text-rose-300, .text-rose-400) { color: var(--red) !important; }
+main :where(.bg-white\/\[0\.02\], .bg-white\/\[0\.03\], .bg-white\/\[0\.04\], .bg-white\/\[0\.05\]) { background-color: var(--surface-subtle) !important; }
+main :where(.border-white\/5, .border-white\/10, .border-indigo-500\/20) { border-color: var(--border) !important; }
+main :where(.bg-indigo-950\/20, .bg-indigo-950\/30, .bg-emerald-950\/30) { background: var(--surface-subtle) !important; }
+main [class*="bg-[#"]:not([data-dark-surface="true"] *):not([data-dark-surface="true"]) { background-color: var(--surface) !important; }
+
+/* Ensure solid dark/accent buttons always keep crisp white text */
+main button[class*="bg-indigo-6"], main button[class*="bg-emerald-6"], main button[class*="bg-orange-6"],
+main button[class*="bg-amber-6"], main button[class*="bg-cyan-6"], main button[class*="bg-violet-6"],
+main button[class*="bg-rose-6"], main button[class*="bg-red-6"], main button[class*="bg-blue-6"],
+main button[class*="bg-gradient-to-"], main a[class*="bg-indigo-6"] {
+  color: #ffffff !important;
+}
+
+/* Preserve genuine dark smartphone & dark surface styling inside [data-dark-surface="true"] */
+html body main [data-dark-surface="true"] .text-white,
+html body main [data-dark-surface="true"] .keypad-btn,
+html body main [data-dark-surface="true"] .keypad-btn span:first-child { color: #ffffff !important; }
+html body main [data-dark-surface="true"] .text-slate-100 { color: #f1f5f9 !important; }
+html body main [data-dark-surface="true"] .text-slate-200 { color: #e2e8f0 !important; }
+html body main [data-dark-surface="true"] .text-slate-300 { color: #cbd5e1 !important; }
+html body main [data-dark-surface="true"] .text-slate-400 { color: #94a3b8 !important; }
+html body main [data-dark-surface="true"] .text-emerald-200 { color: #a7f3d0 !important; }
+html body main [data-dark-surface="true"] .text-emerald-300 { color: #6ee7b7 !important; }
+html body main [data-dark-surface="true"] .text-emerald-400 { color: #34d399 !important; }
+html body main [data-dark-surface="true"] .text-amber-300 { color: #fcd34d !important; }
+html body main [data-dark-surface="true"] .text-rose-200 { color: #fecdd3 !important; }
+html body main [data-dark-surface="true"] .text-rose-300 { color: #fda4af !important; }
+html body main [data-dark-surface="true"] .text-indigo-300 { color: #a5b4fc !important; }
+html body main [data-dark-surface="true"] .border-white\/10 { border-color: rgba(255,255,255,0.12) !important; }
+
+/* Smartphone Voice Simulator Chassis & Controls */
+.phone-chassis {
+  background: linear-gradient(180deg, #0f172a 0%, #0b1120 100%);
+  border: 6px solid #1e293b;
+  border-radius: 38px;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28);
+  color: #f8fafc;
+}
+.dynamic-island {
+  background: #020617;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.phone-speaker-slit {
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: #334155;
+}
+.keypad-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+.keypad-btn:hover { background: rgba(255, 255, 255, 0.18); }
+.keypad-btn:active { transform: scale(0.95); }
+.call-btn-accept {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+  color: #ffffff !important;
+  border: 2px solid rgba(110, 231, 183, 0.45);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.call-btn-accept:hover { filter: brightness(1.08); transform: scale(1.03); }
+.call-btn-reject {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%) !important;
+  color: #ffffff !important;
+  border: 2px solid rgba(252, 165, 165, 0.45);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.call-btn-reject:hover { filter: brightness(1.08); transform: scale(1.03); }
+.call-control-circle {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  transition: background-color 0.15s ease;
+}
+.call-control-circle:hover { background: rgba(255, 255, 255, 0.18); }
+.call-control-circle.active { background: rgba(255, 255, 255, 0.22); border-color: rgba(255, 255, 255, 0.35); }
+.thermal-receipt {
+  background: #fffdf8;
+  color: #111827;
+  border: 1px solid #d1d5db;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.1);
+}
 
 @media (max-width: 760px) {
   .app-sidebar { position: fixed; inset: 0 auto 0 0; transform: translateX(-100%); transition: transform .2s ease; box-shadow: var(--shadow); }

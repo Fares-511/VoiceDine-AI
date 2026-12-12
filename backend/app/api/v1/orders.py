@@ -63,7 +63,18 @@ async def get_kds_snapshot(
     current_user: User = Depends(get_current_user),
 ):
     """Retrieve open active orders snapshot for KDS (Feature 11)."""
-    if current_user.restaurant_id and str(current_user.restaurant_id) != str(restaurant_id):
+    from sqlalchemy import select
+    from app.models.restaurant import Restaurant
+
+    enforce_restaurant_scope(current_user, restaurant_id)
+    rest_check = await db.execute(
+        select(Restaurant.id).where(
+            Restaurant.id == restaurant_id,
+            Restaurant.tenant_id == current_user.tenant_id,
+            Restaurant.is_active == True,
+        )
+    )
+    if rest_check.scalar_one_or_none() is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: Token is not scoped to this restaurant.",
