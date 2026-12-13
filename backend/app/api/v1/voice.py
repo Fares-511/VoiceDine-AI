@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from uuid import uuid4, UUID
@@ -35,6 +36,36 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Voice"])
 
 voice_rate_limit = rate_limit(max_requests=20, window_seconds=60, action="voice_caller_lookup")
+
+def _split_tts_sentences(text: str, max_chars: int = 110) -> list[str]:
+    """Split a long Arabic/English reply into crisp ordered sentences for fast parallel neural TTS."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return []
+    if len(clean) <= max_chars:
+        return [clean]
+
+    raw_parts = [p.strip() for p in re.split(r"(?<=[.؟?!\n])\s+", clean) if p and p.strip()]
+    sentences: list[str] = []
+    for part in raw_parts:
+        if len(part) <= max_chars:
+            if sentences and len(part) < 24 and len(sentences[-1]) + 1 + len(part) <= max_chars + 25:
+                sentences[-1] = f"{sentences[-1]} {part}"
+            else:
+                sentences.append(part)
+        else:
+            sub_parts = [s.strip() for s in re.split(r"(?<=[،,;؛])\s+", part) if s and s.strip()]
+            buf = ""
+            for sp in sub_parts:
+                if buf and len(buf) + 1 + len(sp) > max_chars:
+                    sentences.append(buf)
+                    buf = sp
+                else:
+                    buf = f"{buf} {sp}".strip() if buf else sp
+            if buf:
+                sentences.append(buf)
+    return sentences or [clean]
+
 
 _EGYPTIAN_STT_VOCAB_PROMPT = (
     "شاورما، ثومية، صاروخ، كايزر، كومبو، دبل، سبايسي، إكسترا صوص، المنصورة، شارع الجمهورية، المشاية، توريل"
@@ -700,6 +731,17 @@ async def voice_websocket(
             pending_synth_tasks: list[asyncio.Task] = []
             turn_t0 = time.perf_counter()
             tts_first_audio_ms: Optional[int] = None
+            enqueued_clause_count = 0
+
+            async def _enqueue_tts_text(raw_clause: str) -> None:
+                nonlocal enqueued_clause_count
+                for sentence in _split_tts_sentences(raw_clause):
+                    if barge_in_event.is_set():
+                        break
+                    synth_task = asyncio.create_task(synthesize_speech(sentence))
+                    pending_synth_tasks.append(synth_task)
+                    await tts_queue.put((sentence, synth_task))
+                    enqueued_clause_count += 1
 
             async def _drain_tts_queue():
                 nonlocal tts_first_audio_ms
@@ -729,6 +771,15 @@ async def voice_websocket(
                         raise
                     except Exception as tts_err:
                         logger.warning(f"Chunked TTS error for '{clause_text[:20]}...': {tts_err}")
+                        if not barge_in_event.is_set() and clause_text:
+                            try:
+                                await websocket.send_json({
+                                    "type": "tts_fallback",
+                                    "turn_id": turn_id,
+                                    "text": clause_text,
+                                })
+                            except Exception:
+                                pass
                     finally:
                         tts_queue.task_done()
 
@@ -765,9 +816,7 @@ async def voice_websocket(
                             elif ev_type == "clause":
                                 clause_text = event.get("text", "").strip()
                                 if clause_text and not barge_in_event.is_set():
-                                    synth_task = asyncio.create_task(synthesize_speech(clause_text))
-                                    pending_synth_tasks.append(synth_task)
-                                    await tts_queue.put((clause_text, synth_task))
+                                    await _enqueue_tts_text(clause_text)
 
                             elif ev_type == "tool_start":
                                 await websocket.send_json({
@@ -821,6 +870,10 @@ async def voice_websocket(
                         raise
 
                 if done_event is not None and not interrupted and not barge_in_event.is_set():
+                    # Guarantee 100% of the written reply is spoken if no clause was queued during streaming
+                    final_resp_text = (done_event.get("response") or "").strip()
+                    if enqueued_clause_count == 0 and final_resp_text:
+                        await _enqueue_tts_text(final_resp_text)
                     await tts_queue.put(None)
                     await tts_sender_task
                     if not barge_in_event.is_set():
@@ -865,17 +918,16 @@ async def voice_websocket(
                     except (asyncio.CancelledError, Exception):
                         pass
 
-        # Conversation loop with 22s silence / dead-air watchdog
+        # Conversation loop with generous 60s silence watchdog + client keepalive support
         silence_strikes = 0
         while True:
             try:
-                data = await asyncio.wait_for(websocket.receive_json(), timeout=22.0)
-                silence_strikes = 0
+                data = await asyncio.wait_for(websocket.receive_json(), timeout=60.0)
             except asyncio.TimeoutError:
                 if active_turn_task and not active_turn_task.done():
                     continue
                 silence_strikes += 1
-                if silence_strikes == 1:
+                if silence_strikes < 3:
                     reprompt = "هل ما زلتم معي؟ يمكنكم متابعة طلبكم أو قول تأكيد لإرساله إلى المطبخ."
                     turn_counter += 1
                     try:
@@ -914,6 +966,15 @@ async def voice_websocket(
                 break
 
             msg_type = data.get("type", "text")
+            if msg_type in ("ping", "keepalive"):
+                silence_strikes = 0
+                try:
+                    await websocket.send_json({"type": "pong"})
+                except Exception:
+                    pass
+                continue
+
+            silence_strikes = 0
             content = data.get("content") or data.get("text") or ""
 
             if msg_type == "barge_in":
@@ -970,6 +1031,21 @@ async def voice_websocket(
                         user_text = ""
 
                 user_text = _normalize_stt_text(user_text).strip()
+                # Filter common Whisper silence hallucinations so background room noise never triggers phantom turns
+                _whisper_noise = (
+                    "اشتركوا في القناة",
+                    "اشترك في القناة",
+                    "لا تنسوا الاشتراك",
+                    "شكرا للمشاهدة",
+                    "شكراً للمشاهدة",
+                    "ترجمة نانسي",
+                    "ترجمة",
+                    "subtitles",
+                    "thank you for watching",
+                )
+                if user_text and any(h in user_text.lower() for h in _whisper_noise):
+                    logger.debug("Dropped Whisper silence hallucination: %r", user_text)
+                    user_text = ""
                 if user_text:
                     await websocket.send_json({"type": "transcription", "text": user_text})
                     if active_turn_task and not active_turn_task.done():

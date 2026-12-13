@@ -106,19 +106,22 @@ RESTAURANT_TOOLS = [
         "type": "function",
         "function": {
             "name": "add_order_item",
-            "description": "Add an item to the order and return updated totals. Call in parallel for multiple items.",
+            "description": "Add a confirmed, unambiguous menu item to the order. Never guess if speech is incomplete or multiple menu items match; clarify first.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "item_name": {"type": "string", "description": "Menu item name"},
+                    "item_name": {"type": "string", "description": "Exact unambiguous menu item name confirmed by caller"},
                     "quantity": {"type": "integer", "minimum": 1, "maximum": 99},
                     "size": {"type": ["string", "null"], "description": "Size variant or null"},
                     "modifiers": {
                         "type": ["array", "null"],
                         "items": {"type": "string"},
-                        "description": "Add-ons or removals as strings, or null",
+                        "description": "Clear culinary add-ons or removals only (e.g. زيادة جبنة, بدون بصل), or null",
                     },
-                    "special_instructions": {"type": ["string", "null"]},
+                    "special_instructions": {
+                        "type": ["string", "null"],
+                        "description": "Short meaningful culinary prep notes only; never gibberish or conversational filler",
+                    },
                 },
                 "required": ["item_name", "quantity"],
             },
@@ -154,9 +157,12 @@ RESTAURANT_TOOLS = [
                     "modifiers": {
                         "type": ["array", "null"],
                         "items": {"type": "string"},
-                        "description": "Updated add-ons or removals as strings, or null",
+                        "description": "Updated clear culinary add-ons or removals only, or null",
                     },
-                    "special_instructions": {"type": ["string", "null"]},
+                    "special_instructions": {
+                        "type": ["string", "null"],
+                        "description": "Short meaningful culinary prep notes only; no gibberish or non-food text",
+                    },
                 },
                 "required": [],
             },
@@ -260,7 +266,7 @@ ACTIVE_VOICE_TOOLS = [
         "type": "function",
         "function": {
             "name": "add_order_item",
-            "description": "Add item to order.",
+            "description": "Add confirmed unambiguous menu item (clarify first if multiple items match or speech is incomplete).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -270,9 +276,12 @@ ACTIVE_VOICE_TOOLS = [
                     "modifiers": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Extras, removals, or notes e.g. زيادة جبنة, بدون بصل",
+                        "description": "Valid culinary extras/removals only e.g. زيادة جبنة, بدون بصل",
                     },
-                    "special_instructions": {"type": "string"},
+                    "special_instructions": {
+                        "type": "string",
+                        "description": "Meaningful culinary prep note only; no gibberish or filler",
+                    },
                 },
                 "required": ["item_name", "quantity"],
             },
@@ -305,8 +314,15 @@ ACTIVE_VOICE_TOOLS = [
                     "item_name": {"type": "string"},
                     "quantity": {"type": "integer"},
                     "size": {"type": "string"},
-                    "modifiers": {"type": "array", "items": {"type": "string"}},
-                    "special_instructions": {"type": "string"},
+                    "modifiers": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Valid culinary extras/removals only",
+                    },
+                    "special_instructions": {
+                        "type": "string",
+                        "description": "Meaningful culinary prep note only",
+                    },
                 },
                 "required": [],
             },

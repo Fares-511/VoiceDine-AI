@@ -5,9 +5,11 @@ conversational Cairo prosody, an Egyptian-first fallback chain, and an LRU audio
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -165,6 +167,50 @@ _AudioCache = _LRUAudioCache
 audio_cache: _LRUAudioCache = _LRUAudioCache(MAX_AUDIO_CACHE_SIZE)
 
 _tts_http_session: aiohttp.ClientSession | None = None
+_EDGE_TTS_CIRCUIT_COOLDOWN_SEC = 15.0
+_edge_tts_circuit_open_until: float = 0.0
+_VOICE_COOLDOWN_SEC = 120.0
+_voice_cooldown_until: dict[str, float] = {}
+_edge_tts_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_edge_tts_semaphore() -> asyncio.Semaphore:
+    """Limit concurrent Bing Edge-TTS sockets so parallel clauses never trigger upstream throttling."""
+    global _edge_tts_semaphore
+    if _edge_tts_semaphore is None:
+        _edge_tts_semaphore = asyncio.Semaphore(2)
+    return _edge_tts_semaphore
+
+
+def reset_edge_tts_circuit() -> None:
+    """Reset the Edge-TTS circuit breaker and per-voice cooldowns."""
+    global _edge_tts_circuit_open_until
+    _edge_tts_circuit_open_until = 0.0
+    _voice_cooldown_until.clear()
+
+
+def _is_edge_tts_circuit_open() -> bool:
+    return time.monotonic() < _edge_tts_circuit_open_until
+
+
+def _trip_edge_tts_circuit(reason: str) -> None:
+    global _edge_tts_circuit_open_until
+    _edge_tts_circuit_open_until = time.monotonic() + _EDGE_TTS_CIRCUIT_COOLDOWN_SEC
+    logger.warning(
+        "Edge-TTS circuit breaker OPEN for %.0fs (%s). Routing clauses directly to fallback TTS.",
+        _EDGE_TTS_CIRCUIT_COOLDOWN_SEC,
+        reason,
+    )
+
+
+def _has_valid_openai_key(settings: Settings) -> bool:
+    key = (settings.OPENAI_API_KEY or "").strip()
+    if not key or len(key) < 20 or key.startswith("gsk_"):
+        return False
+    dummy_markers = ("change", "not-needed", "dummy", "placeholder", "your-openai", "sk-dummy", "test", "xxx")
+    if any(key.lower().startswith(m) for m in dummy_markers):
+        return False
+    return key.startswith("sk-") or key.startswith("sk-proj-")
 
 
 def _get_tts_http_session() -> aiohttp.ClientSession:
@@ -185,30 +231,91 @@ async def close_tts_http_session() -> None:
 
 
 async def _synthesize_with_edge_tts(text: str, profile: VoiceProfile) -> bytes:
-    """Synthesize via Edge TTS (Azure Neural voices) keeping crisp MSA voices first."""
+    """Synthesize via Edge TTS (Azure Neural voices) with fast per-voice timeout and circuit-breaker fail-fast."""
+    if _is_edge_tts_circuit_open():
+        raise TTSUpstreamError("Edge-TTS circuit breaker is temporarily open")
+
     voices_to_try = [profile.voice]
-    for fb in ("ar-SA-HamedNeural", "ar-SA-ZariyahNeural", "ar-EG-SalmaNeural"):
+    # Strictly working male Arabic neural voices only (avoid deprecated ar-EG-ShakirNeural)
+    for fb in ("ar-SA-HamedNeural", "ar-AE-HamdanNeural", "ar-JO-TaimNeural", "ar-KW-FahedNeural"):
         if fb not in voices_to_try:
             voices_to_try.append(fb)
 
-    last_err: Exception | None = None
-    for voice in voices_to_try:
-        try:
+    # Put healthy voices first and demote any voice currently in cooldown so clauses stay sub-second
+    now_mono = time.monotonic()
+    voices_to_try.sort(key=lambda v: 1 if _voice_cooldown_until.get(v, 0.0) > now_mono else 0)
+
+    async def _run_single_voice(voice_name: str) -> bytes:
+        async with _get_edge_tts_semaphore():
             communicate = edge_tts.Communicate(
-                text, voice, rate=profile.rate, pitch=profile.pitch, volume=profile.volume
+                text, voice_name, rate=profile.rate, pitch=profile.pitch, volume=profile.volume
             )
             chunks: list[bytes] = []
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
                     chunks.append(chunk["data"])
-            if chunks:
-                return b"".join(chunks)
-        except (NoAudioReceived, UnexpectedResponse, UnknownResponse, WebSocketError, aiohttp.ClientError, TimeoutError) as exc:
-            logger.warning("Neural voice %s failed (%s), attempting fallback...", voice, exc)
+            return b"".join(chunks)
+
+    last_err: Exception | None = None
+    hard_network_outage = False
+    for voice in voices_to_try:
+        try:
+            audio_bytes = await asyncio.wait_for(_run_single_voice(voice), timeout=4.5)
+            if audio_bytes:
+                _voice_cooldown_until.pop(voice, None)
+                return audio_bytes
+        except (
+            NoAudioReceived,
+            UnexpectedResponse,
+            UnknownResponse,
+            WebSocketError,
+            aiohttp.ClientError,
+            TimeoutError,
+            asyncio.TimeoutError,
+        ) as exc:
+            logger.warning("Neural voice %s failed (%s), trying next male voice...", voice, exc)
             last_err = exc
+            _voice_cooldown_until[voice] = time.monotonic() + _VOICE_COOLDOWN_SEC
+            err_lower = str(exc).lower()
+            # Only trip circuit breaker & abort remaining voices on hard DNS/connection refusal
+            if "getaddrinfo" in err_lower or "cannot connect to host" in err_lower:
+                hard_network_outage = True
+                break
             continue
 
+    if hard_network_outage:
+        _trip_edge_tts_circuit(str(last_err) or type(last_err).__name__)
     raise TTSUpstreamError(f"Neural TTS failed for all candidate voices: {last_err}")
+
+
+async def _synthesize_with_openai_tts(text: str, profile: VoiceProfile, settings: Settings) -> bytes:
+    """Synthesize natural Arabic MP3 audio via OpenAI Neural TTS (tts-1) as cloud fallback."""
+    url = "https://api.openai.com/v1/audio/speech"
+    headers = {
+        "Authorization": f"Bearer {settings.OPENAI_API_KEY.strip()}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "tts-1",
+        "voice": "onyx",  # Strictly male voice
+        "input": text,
+        "response_format": "mp3",
+        "speed": 1.08,
+    }
+    session = _get_tts_http_session()
+    try:
+        async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=6.5)) as resp:
+            if resp.status != 200:
+                err_text = await resp.text()
+                raise TTSUpstreamError(f"OpenAI TTS error ({resp.status}): {err_text[:200]}")
+            audio_bytes = await resp.read()
+            if not audio_bytes:
+                raise TTSUpstreamError("OpenAI TTS returned empty audio")
+            return audio_bytes
+    except TTSUpstreamError:
+        raise
+    except Exception as exc:
+        raise TTSUpstreamError(f"OpenAI TTS network/timeout error: {exc}") from exc
 
 
 async def _synthesize_with_elevenlabs(text: str, settings: Settings) -> bytes:
@@ -282,7 +389,21 @@ async def synthesize_speech(
             )
 
     if audio is None:
-        audio = await _synthesize_with_edge_tts(cleaned, profile)
+        try:
+            audio = await _synthesize_with_edge_tts(cleaned, profile)
+        except TTSUpstreamError as edge_exc:
+            if _has_valid_openai_key(settings):
+                logger.info("Edge-TTS unavailable (%s); using OpenAI Neural TTS fallback.", edge_exc)
+                audio = await _synthesize_with_openai_tts(cleaned, profile, settings)
+                profile = VoiceProfile(
+                    voice=profile.voice,
+                    rate=profile.rate,
+                    pitch=profile.pitch,
+                    volume=profile.volume,
+                    provider="openai-tts",
+                )
+            else:
+                raise
 
     audio_cache.put(cache_key, audio)
     return audio, profile

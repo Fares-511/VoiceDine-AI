@@ -35,27 +35,56 @@ STARTUP_TTS_FILLER_PHRASES = (
 
 
 async def _prewarm_startup_tts_fillers() -> None:
-    """Pre-synthesize static conversational filler phrases in the background without blocking startup."""
+    """Pre-synthesize restaurant greetings and static conversational filler phrases in the background."""
     try:
         import asyncio
+        from sqlalchemy import select
+        from app.core.database import AsyncSessionLocal
+        from app.models.restaurant import AIConfig, Restaurant
         from app.services import tts_service
 
-        warmed = 0
+        phrases_to_warm: list[str] = []
+
+        # 1. Pre-warm active restaurant greetings first so call pickup is instant (< 80ms)
+        try:
+            async with AsyncSessionLocal() as session:
+                rows = (
+                    await session.execute(
+                        select(Restaurant.name, AIConfig.greeting)
+                        .outerjoin(AIConfig, AIConfig.restaurant_id == Restaurant.id)
+                        .limit(6)
+                    )
+                ).all()
+                for rest_name, ai_greeting in rows:
+                    greeting_text = (ai_greeting or "").strip() or (
+                        f"أهلاً بكم في {rest_name or 'مطعمنا'}، معكم المساعد الصوتي، تفضل بطلبك."
+                    )
+                    if greeting_text not in phrases_to_warm:
+                        phrases_to_warm.append(greeting_text)
+        except Exception as exc:
+            logger.debug(f"TTS greeting pre-warm DB lookup skipped: {exc}")
+
+        # 2. Append static conversational fillers
         for phrase in STARTUP_TTS_FILLER_PHRASES:
+            if phrase not in phrases_to_warm:
+                phrases_to_warm.append(phrase)
+
+        warmed = 0
+        for phrase in phrases_to_warm:
             try:
                 await tts_service.synthesize_speech(phrase)
                 warmed += 1
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.debug(f"TTS filler pre-warm skipped for phrase: {exc}")
+                logger.debug(f"TTS pre-warm skipped for phrase: {exc}")
                 break
         if warmed > 0:
-            logger.info(f"Pre-warmed {warmed}/{len(STARTUP_TTS_FILLER_PHRASES)} static TTS filler phrases.")
+            logger.info(f"Pre-warmed {warmed}/{len(phrases_to_warm)} TTS greeting & filler phrases.")
     except asyncio.CancelledError:
         pass
     except Exception as exc:
-        logger.debug(f"TTS filler pre-warm background task skipped: {exc}")
+        logger.debug(f"TTS pre-warm background task skipped: {exc}")
 
 
 @asynccontextmanager

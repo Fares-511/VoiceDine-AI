@@ -52,17 +52,27 @@ function normalizeVoiceText(text: string): string {
 function isSelfEcho(
   userTranscript: string,
   recentAiUtterances: Array<{ text: string; timestamp: number }>,
-  isCurrentlySpeaking: boolean
+  isCurrentlySpeaking: boolean,
+  audioMode: 'speaker' | 'headset' = 'speaker',
+  lastAiSpeechEndedAt = 0
 ): boolean {
-  const normUser = normalizeVoiceText(userTranscript);
-  if (!normUser || normUser.length < 2) return false;
+  // In headset mode, AI audio cannot acoustically bleed into the microphone
+  if (audioMode === 'headset') return false;
 
   const now = Date.now();
-  const userWords = normUser.split(' ').filter((w) => w.length > 1);
-  if (userWords.length === 0) return false;
+  // Only guard against acoustic echo while AI is actively speaking or within 650ms of reverb tail.
+  // Never block legitimate caller replies spoken after the AI finished asking a question!
+  const withinEchoTail = isCurrentlySpeaking || (lastAiSpeechEndedAt > 0 && now - lastAiSpeechEndedAt < 650);
+  if (!withinEchoTail) return false;
 
-  // Search window: 10 seconds while AI is actively speaking, 4.5 seconds after playback stops
-  const timeWindowMs = isCurrentlySpeaking ? 10000 : 4500;
+  const normUser = normalizeVoiceText(userTranscript);
+  if (!normUser || normUser.length < 10) return false;
+
+  const userWords = normUser.split(' ').filter((w) => w.length > 1);
+  // Short 1-2 word answers ("توصيل", "استلام", "بيبسي", "شاورما فراخ", "أيوة", "تأكيد") must NEVER be blocked!
+  if (userWords.length < 3) return false;
+
+  const timeWindowMs = 6000;
   const activeTexts: string[] = [];
 
   for (const item of recentAiUtterances) {
@@ -72,30 +82,27 @@ function isSelfEcho(
     if (!normAi) continue;
     activeTexts.push(normAi);
 
-    // Substring match: if user transcript is inside the AI phrase or vice-versa
-    if (normAi.includes(normUser) || (normUser.length >= 8 && normUser.includes(normAi))) {
+    if (normUser.length >= 16 && normAi.includes(normUser)) {
       return true;
     }
 
-    // Word token overlap check: if >= 50% of the recognized words are in the AI phrase
     const aiWords = new Set(normAi.split(' '));
     const matchingWords = userWords.filter((w) => aiWords.has(w));
     const overlapRatio = matchingWords.length / userWords.length;
 
-    if (overlapRatio >= 0.5) {
+    if (overlapRatio >= 0.75) {
       return true;
     }
   }
 
-  // Also check against merged recent AI clauses (catches multi-clause acoustic echoes)
   if (activeTexts.length > 1) {
     const combinedAi = activeTexts.join(' ');
-    if (combinedAi.includes(normUser)) {
+    if (normUser.length >= 16 && combinedAi.includes(normUser)) {
       return true;
     }
     const combinedWords = new Set(combinedAi.split(' '));
     const combinedOverlap = userWords.filter((w) => combinedWords.has(w)).length / userWords.length;
-    if (combinedOverlap >= 0.5) {
+    if (combinedOverlap >= 0.75) {
       return true;
     }
   }
@@ -138,7 +145,7 @@ interface OrderDraft {
   paymentMethod: string;
 }
 
-const DEFAULT_PAYMENT_LABEL = 'الدفع عند الاستلام [محاكاة - لا يتم تحصيل دفع]';
+const DEFAULT_PAYMENT_LABEL = 'الدفع نقداً عند الاستلام';
 
 function createEmptyOrderDraft(): OrderDraft {
   return {
@@ -360,8 +367,10 @@ export default function LivePhoneCallingPage() {
   const isListeningRef = useRef<boolean>(false);
   // Neural voice playback (backend edge-tts MP3) — tracked so barge-in can cut it instantly
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const unlockedAudioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const usingAudioFallbackRef = useRef<boolean>(false);
   const audioModeRef = useRef<'speaker' | 'headset'>('speaker');
   const recentAiUtterancesRef = useRef<Array<{ text: string; timestamp: number }>>([]);
   const speechStartTimeRef = useRef<number>(0);
@@ -370,7 +379,9 @@ export default function LivePhoneCallingPage() {
   const wsExplicitCloseRef = useRef<boolean>(false);
   const wsHasGreetedRef = useRef<boolean>(false);
   const wsRetryCountRef = useRef<number>(0);
-  const audioQueueRef = useRef<Array<{ url: string; text?: string; turnId?: number }>>([]);
+  // Single unified serialized playback queue (MP3 chunks + browser fallback) so TWO voices can NEVER overlap
+  const audioQueueRef = useRef<Array<{ kind: 'audio' | 'browser'; url?: string; text?: string; turnId?: number }>>([]);
+  const playbackEpochRef = useRef<number>(0);
   const isPlayingAudioRef = useRef<boolean>(false);
   const isAiTurnStreamingRef = useRef<boolean>(false);
   const activeTurnIdRef = useRef<number>(0);
@@ -388,6 +399,15 @@ export default function LivePhoneCallingPage() {
   const isSpeakerOnRef = useRef(isSpeakerOn);
   const dialedNumberRef = useRef<string>(dialedNumber);
   const lastSentTranscriptRef = useRef<{ norm: string; at: number }>({ norm: '', at: 0 });
+  const turnReceivedAudioRef = useRef<boolean>(false);
+  const turnFallbackSpokenRef = useRef<boolean>(false);
+  const lastAiSpeechEndedAtRef = useRef<number>(0);
+  const lastWebSpeechResultAtRef = useRef<number>(0);
+  const loudMicWithoutResultFramesRef = useRef<number>(0);
+  const wsKeepaliveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speechStartWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highEnergyFramesRef = useRef<number>(0);
+  const webSpeechNetworkErrorsRef = useRef<number>(0);
   const handleSendMessageRef = useRef<(textToSend?: string) => void>(() => {});
   const micStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -426,35 +446,88 @@ export default function LivePhoneCallingPage() {
     }
   };
 
-  const scheduleSpeakerMicResume = (delayMs = 220) => {
+  // In laptop speaker mode, cleanly pause mic capture while AI audio plays so the laptop mic
+  // NEVER hears the laptop speaker or self-interrupts the AI's own reply!
+  const pauseMicForSpeakerOutput = () => {
+    if (audioModeRef.current !== 'speaker') return;
     if (speakerResumeTimerRef.current) {
       clearTimeout(speakerResumeTimerRef.current);
       speakerResumeTimerRef.current = null;
     }
-    if (
+    if (interimSilenceTimerRef.current) {
+      clearTimeout(interimSilenceTimerRef.current);
+      interimSilenceTimerRef.current = null;
+    }
+    pendingFinalTranscriptRef.current = '';
+    lastInterimTextRef.current = '';
+    setInterimTranscript('');
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.abort();
+      } catch {}
+      recognitionRef.current = null;
+      isStartingRef.current = false;
+      isListeningRef.current = false;
+      setIsListening(false);
+    }
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+      mediaRecorderRef.current = null;
+    }
+  };
+
+  const scheduleSpeakerMicResume = (delayMs = 450) => {
+    if (speakerResumeTimerRef.current) {
+      clearTimeout(speakerResumeTimerRef.current);
+      speakerResumeTimerRef.current = null;
+    }
+    const aiStillTalkingInSpeakerMode =
       audioModeRef.current === 'speaker' &&
+      (isPlayingAudioRef.current ||
+        isSpeakingRef.current ||
+        audioQueueRef.current.length > 0 ||
+        isAiTurnStreamingRef.current);
+
+    if (
+      !aiStillTalkingInSpeakerMode &&
       callStateRef.current === 'connected' &&
       !isMutedRef.current &&
       !isOnHoldRef.current &&
       shouldListenRef.current &&
-      !isAiTurnStreamingRef.current &&
-      audioQueueRef.current.length === 0 &&
-      !isPlayingAudioRef.current
+      !isListeningRef.current &&
+      !isStartingRef.current
     ) {
       speakerResumeTimerRef.current = setTimeout(() => {
         speakerResumeTimerRef.current = null;
-        if (
+        const stillBlockedInSpeaker =
           audioModeRef.current === 'speaker' &&
+          (isPlayingAudioRef.current ||
+            isSpeakingRef.current ||
+            audioQueueRef.current.length > 0 ||
+            isAiTurnStreamingRef.current);
+        if (
+          !stillBlockedInSpeaker &&
           callStateRef.current === 'connected' &&
           !isMutedRef.current &&
           !isOnHoldRef.current &&
           shouldListenRef.current &&
-          !isAiTurnStreamingRef.current &&
-          audioQueueRef.current.length === 0 &&
-          !isPlayingAudioRef.current &&
-          !isSpeakingRef.current
+          !isListeningRef.current &&
+          !isStartingRef.current
         ) {
-          startContinuousListening();
+          if (usingAudioFallbackRef.current) {
+            startMediaRecorderFallback();
+          } else {
+            startContinuousListening();
+          }
         }
       }, delayMs);
     }
@@ -553,8 +626,8 @@ export default function LivePhoneCallingPage() {
   }, [callState, isOnHold]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, callState]);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, callState, isLoading, interimTranscript]);
 
   const formatTimer = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -618,12 +691,52 @@ export default function LivePhoneCallingPage() {
     }
   };
 
-  // Release the current neural audio element and its object URL
+  // Unlock AudioContext + audio playback synchronously inside a user gesture
+  // Uses a dedicated silent probe element so its pause() NEVER races with real greeting audio.
+  const unlockPlaybackAudio = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+          audioContextRef.current = new AudioCtx();
+        }
+        if (audioContextRef.current.state === 'suspended') {
+          audioContextRef.current.resume().catch(() => {});
+        }
+      }
+      const probe = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+      probe.muted = true;
+      const p = probe.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          probe.pause();
+        }).catch(() => {});
+      }
+      if (!unlockedAudioElRef.current) {
+        const el = new Audio();
+        el.preload = 'auto';
+        el.setAttribute('playsinline', 'true');
+        unlockedAudioElRef.current = el;
+      }
+      if (window.speechSynthesis) {
+        window.speechSynthesis.getVoices();
+      }
+    } catch {
+      // Ignore unlock errors on restricted devices
+    }
+  };
+
+  // Release the current neural audio playback cleanly while keeping the unlocked element reusable
   const releaseAudio = () => {
     if (audioRef.current) {
+      audioRef.current.onplay = null;
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
-      audioRef.current.pause();
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
       audioRef.current = null;
     }
     if (audioUrlRef.current) {
@@ -632,8 +745,25 @@ export default function LivePhoneCallingPage() {
     }
   };
 
+  // Pick a strictly MALE Arabic voice for browser speechSynthesis fallback (never select Hoda/Zariyah/Salma)
+  const pickMaleArabicBrowserVoice = (): SpeechSynthesisVoice | null => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const isFemale = (v: SpeechSynthesisVoice) =>
+      /hoda|zariyah|salma|laila|amira|mariam|fatima|rana|amina|noura|female|woman/i.test(v.name);
+    const isMale = (v: SpeechSynthesisVoice) =>
+      !isFemale(v) && /hamed|shakir|naayf|maged|tarik|hamdan|taim|bassel|fahed|laith|male/i.test(v.name);
+    return (
+      voices.find((v) => v.lang.toLowerCase().startsWith('ar') && /hamed|shakir/i.test(v.name)) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('ar') && isMale(v)) ||
+      null
+    );
+  };
+
   // Stop all agent speech immediately: pending synthesis, neural audio, and browser fallback voice
   const stopSpeaking = (notifyServer = false) => {
+    playbackEpochRef.current += 1;
     if (speakerResumeTimerRef.current) {
       clearTimeout(speakerResumeTimerRef.current);
       speakerResumeTimerRef.current = null;
@@ -659,7 +789,9 @@ export default function LivePhoneCallingPage() {
       }
     }
     if (audioQueueRef.current.length > 0) {
-      audioQueueRef.current.forEach((item) => URL.revokeObjectURL(item.url));
+      audioQueueRef.current.forEach((item) => {
+        if (item.url) URL.revokeObjectURL(item.url);
+      });
       audioQueueRef.current = [];
     }
     isPlayingAudioRef.current = false;
@@ -673,28 +805,63 @@ export default function LivePhoneCallingPage() {
     isSpeakingRef.current = false;
 
     if (notifyServer) {
-      // Immediately re-arm caller listening within 80ms after an explicit interrupt
-      if (
-        callStateRef.current === 'connected' &&
-        !isMutedRef.current &&
-        !isOnHoldRef.current &&
-        shouldListenRef.current
-      ) {
-        speakerResumeTimerRef.current = setTimeout(() => {
-          speakerResumeTimerRef.current = null;
-          if (
-            callStateRef.current === 'connected' &&
-            !isMutedRef.current &&
-            !isOnHoldRef.current &&
-            shouldListenRef.current
-          ) {
-            startContinuousListening();
-          }
-        }, 80);
-      }
+      // Immediately ensure caller listening stays armed after an explicit interrupt
+      scheduleSpeakerMicResume(60);
     } else {
-      // Resume listening only if AI turn is not currently streaming a brand-new response
-      scheduleSpeakerMicResume(220);
+      scheduleSpeakerMicResume(150);
+    }
+  };
+
+  // Play one browser-TTS item strictly inside the single serialized playback channel
+  const playBrowserItemSerialized = (text: string, epoch: number, onComplete: () => void) => {
+    if (typeof window === 'undefined' || !window.speechSynthesis || !isSpeakerOnRef.current) {
+      onComplete();
+      return;
+    }
+    // Guarantee zero overlap with any HTMLAudioElement
+    releaseAudio();
+    window.speechSynthesis.cancel();
+
+    const maleVoice = pickMaleArabicBrowserVoice();
+    // If the OS only has a female Arabic voice (e.g. Microsoft Hoda), do not let a female voice speak!
+    if (!maleVoice) {
+      console.warn('No male Arabic browser voice available; skipping female browser fallback.');
+      onComplete();
+      return;
+    }
+
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.voice = maleVoice;
+      utterance.lang = maleVoice.lang || 'ar-SA';
+      utterance.rate = 1.1;
+      utterance.pitch = 0.96;
+
+      let finished = false;
+      const finishOnce = () => {
+        if (finished) return;
+        finished = true;
+        if (playbackEpochRef.current !== epoch) return;
+        recordAiUtterance(text);
+        onComplete();
+      };
+
+      utterance.onstart = () => {
+        if (playbackEpochRef.current !== epoch) return;
+        setIsSpeaking(true);
+        isSpeakingRef.current = true;
+        speechStartTimeRef.current = Date.now();
+      };
+      utterance.onend = finishOnce;
+      utterance.onerror = finishOnce;
+
+      window.speechSynthesis.speak(utterance);
+    } catch (e) {
+      console.warn('Speech synthesis error:', e);
+      onComplete();
     }
   };
 
@@ -707,19 +874,18 @@ export default function LivePhoneCallingPage() {
         (candidate.turnId <= interruptedTurnRef.current || candidate.turnId <= minAcceptedTurnIdRef.current)
       ) {
         const dropped = audioQueueRef.current.shift();
-        if (dropped) URL.revokeObjectURL(dropped.url);
+        if (dropped?.url) URL.revokeObjectURL(dropped.url);
         continue;
       }
       break;
     }
     const nextItem = audioQueueRef.current.shift();
     if (!nextItem) {
+      lastAiSpeechEndedAtRef.current = Date.now();
       setIsSpeaking(false);
       isSpeakingRef.current = false;
-      // CRITICAL: Only resume mic in speaker mode after the entire AI turn has finished streaming + reverb tail cooldown
-      if (!isAiTurnStreamingRef.current) {
-        scheduleSpeakerMicResume(220);
-      }
+      // Wait 480ms acoustic reverb cooldown in speaker mode before re-opening the laptop mic
+      scheduleSpeakerMicResume(audioModeRef.current === 'speaker' ? 480 : 120);
       return;
     }
 
@@ -728,45 +894,93 @@ export default function LivePhoneCallingPage() {
       speakerResumeTimerRef.current = null;
     }
 
+    // In laptop speaker mode, pause mic capture BEFORE emitting audio so the speaker NEVER feeds back into the mic
+    if (audioModeRef.current === 'speaker') {
+      pauseMicForSpeakerOutput();
+    }
+
+    const currentEpoch = playbackEpochRef.current;
     isPlayingAudioRef.current = true;
     setIsSpeaking(true);
     isSpeakingRef.current = true;
     speechStartTimeRef.current = Date.now();
     recordAiUtterance(nextItem.text);
 
-    if (audioModeRef.current === 'speaker') {
-      try {
-        recognitionRef.current?.abort();
-      } catch (e) {}
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.ondataavailable = null;
-          mediaRecorderRef.current.onstop = null;
-          mediaRecorderRef.current.stop();
-        } catch (e) {}
-        mediaRecorderRef.current = null;
-      }
-    }
-
-    const audio = new Audio(nextItem.url);
-    audio.preload = 'auto';
-    audioRef.current = audio;
-    audioUrlRef.current = nextItem.url;
-
-    const onFinish = () => {
-      recordAiUtterance(nextItem.text);
-      URL.revokeObjectURL(nextItem.url);
-      if (audioRef.current === audio) {
-        audioRef.current = null;
-        audioUrlRef.current = null;
-      }
+    const advanceQueue = () => {
+      if (playbackEpochRef.current !== currentEpoch) return;
       isPlayingAudioRef.current = false;
       playNextAudioInQueue();
     };
 
+    if (nextItem.kind === 'browser') {
+      const cleanClause = (nextItem.text || '').replace(/[\*\#\_`]/g, '').trim();
+      if (!cleanClause) {
+        advanceQueue();
+        return;
+      }
+      playBrowserItemSerialized(cleanClause, currentEpoch, advanceQueue);
+      return;
+    }
+
+    // Guarantee browser speechSynthesis is completely silent before playing neural male MP3
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    const audioUrl = nextItem.url!;
+    const audio = unlockedAudioElRef.current || new Audio();
+    unlockedAudioElRef.current = audio;
+    audio.muted = false;
+    audio.preload = 'auto';
+    audio.src = audioUrl;
+    audioRef.current = audio;
+    audioUrlRef.current = audioUrl;
+
+    let done = false;
+    const onFinish = () => {
+      if (done) return;
+      done = true;
+      recordAiUtterance(nextItem.text);
+      URL.revokeObjectURL(audioUrl);
+      if (audioRef.current === audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        audioRef.current = null;
+        audioUrlRef.current = null;
+      }
+      advanceQueue();
+    };
+
     audio.onended = onFinish;
     audio.onerror = onFinish;
-    audio.play().catch(() => onFinish());
+    audio.play().catch((playErr: any) => {
+      if (playbackEpochRef.current !== currentEpoch) {
+        URL.revokeObjectURL(audioUrl);
+        return;
+      }
+      // Never spawn a second overlapping voice on AbortError (interrupted/replaced playback)
+      if (playErr?.name === 'AbortError') {
+        onFinish();
+        return;
+      }
+      console.warn('Audio element play rejected:', playErr);
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(audioUrl);
+      if (audioRef.current === audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        audioRef.current = null;
+        audioUrlRef.current = null;
+      }
+      // Strictly serialized in-place male browser fallback (NEVER parallel with next MP3 chunk!)
+      const fallbackText = (nextItem.text || '').replace(/[\*\#\_`]/g, '').trim();
+      if (fallbackText && isSpeakerOnRef.current) {
+        playBrowserItemSerialized(fallbackText, currentEpoch, advanceQueue);
+      } else {
+        advanceQueue();
+      }
+    });
   };
 
   const enqueueBase64Audio = (b64Data: string, text?: string, turnId?: number) => {
@@ -779,7 +993,7 @@ export default function LivePhoneCallingPage() {
       }
       const blob = new Blob([bytes], { type: 'audio/mpeg' });
       const url = URL.createObjectURL(blob);
-      audioQueueRef.current.push({ url, text, turnId });
+      audioQueueRef.current.push({ kind: 'audio', url, text, turnId });
       playNextAudioInQueue();
     } catch (e) {
       console.warn('Failed to enqueue base64 audio chunk:', e);
@@ -787,8 +1001,60 @@ export default function LivePhoneCallingPage() {
   };
 
   useEffect(() => {
+    // Spacebar quick-interrupt shortcut during active call (instant barge-in even in laptop speaker mode)
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (document.activeElement?.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      if (callStateRef.current === 'connected' && (isSpeakingRef.current || isAiTurnStreamingRef.current)) {
+        e.preventDefault();
+        shouldListenRef.current = true;
+        stopSpeaking(true);
+        setWasInterrupted(true);
+        setTimeout(() => setWasInterrupted(false), 2500);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    // Keep the Voice WebSocket alive during long active calls (listening/thinking/ordering)
+    if (callState === 'connected') {
+      if (wsKeepaliveTimerRef.current) clearInterval(wsKeepaliveTimerRef.current);
+      wsKeepaliveTimerRef.current = setInterval(() => {
+        if (
+          callStateRef.current === 'connected' &&
+          voiceWsRef.current?.readyState === WebSocket.OPEN
+        ) {
+          try {
+            voiceWsRef.current.send(JSON.stringify({ type: 'keepalive' }));
+          } catch {}
+        }
+      }, 15000);
+    } else if (wsKeepaliveTimerRef.current) {
+      clearInterval(wsKeepaliveTimerRef.current);
+      wsKeepaliveTimerRef.current = null;
+    }
+    return () => {
+      if (wsKeepaliveTimerRef.current) {
+        clearInterval(wsKeepaliveTimerRef.current);
+        wsKeepaliveTimerRef.current = null;
+      }
+    };
+  }, [callState]);
+
+  useEffect(() => {
     // Never leave audio playing, MediaRecorder active, or object URLs leaked after leaving the page
     return () => {
+      if (wsKeepaliveTimerRef.current) {
+        clearInterval(wsKeepaliveTimerRef.current);
+        wsKeepaliveTimerRef.current = null;
+      }
+      if (speechStartWatchdogRef.current) {
+        clearTimeout(speechStartWatchdogRef.current);
+        speechStartWatchdogRef.current = null;
+      }
       if (speakerResumeTimerRef.current) {
         clearTimeout(speakerResumeTimerRef.current);
         speakerResumeTimerRef.current = null;
@@ -814,80 +1080,25 @@ export default function LivePhoneCallingPage() {
     };
   }, []);
 
-  // Browser speechSynthesis fallback — only used when the backend neural voice is unreachable
-  const speakWithBrowserVoice = (cleanText: string) => {
-    if (!window.speechSynthesis) return;
+  // Enqueue browser fallback into the SAME single serialized queue so two voices can never overlap
+  const speakWithBrowserVoice = (cleanText: string, turnId?: number) => {
+    if (typeof window === 'undefined' || !window.speechSynthesis || !isSpeakerOnRef.current) return;
+    const trimmed = (cleanText || '').replace(/[\*\#\_`]/g, '').trim();
+    if (!trimmed) return;
 
-    recentAiUtterancesRef.current.push({ text: cleanText, timestamp: Date.now() });
-    if (recentAiUtterancesRef.current.length > 10) {
-      recentAiUtterancesRef.current.shift();
-    }
-
-    // Small timeout ensures cancel() does not abort the new speak() command in Chromium
-    setTimeout(() => {
-      try {
-        if (window.speechSynthesis.paused) {
-          window.speechSynthesis.resume();
-        }
-        const activeLang = 'ar-SA';
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        utterance.lang = activeLang;
-        utterance.rate = 1.12;
-        utterance.pitch = 1.0;
-
-        const voices = window.speechSynthesis.getVoices();
-        if (voices && voices.length > 0) {
-          const isMsa = (v: SpeechSynthesisVoice) =>
-            v.lang.toLowerCase() === 'ar-sa' || /hamed|zariyah|naayf|maged|tarik/i.test(v.name);
-          const prefVoice =
-            voices.find((v) => isMsa(v) && /hamed/i.test(v.name)) ||
-            voices.find((v) => isMsa(v)) ||
-            voices.find((v) => v.lang.startsWith('ar'));
-
-          if (prefVoice) utterance.voice = prefVoice;
-        }
-
-        utterance.onstart = () => {
-          setIsSpeaking(true);
-          isSpeakingRef.current = true;
-          speechStartTimeRef.current = Date.now();
-          if (audioModeRef.current === 'speaker') {
-            try {
-              recognitionRef.current?.abort();
-            } catch (e) {}
-          }
-        };
-        utterance.onend = () => {
-          recordAiUtterance(cleanText);
-          setIsSpeaking(false);
-          isSpeakingRef.current = false;
-          scheduleSpeakerMicResume(220);
-        };
-        utterance.onerror = () => {
-          setIsSpeaking(false);
-          isSpeakingRef.current = false;
-          scheduleSpeakerMicResume(220);
-        };
-
-        window.speechSynthesis.speak(utterance);
-      } catch (e) {
-        console.warn('Speech synthesis error:', e);
-        setIsSpeaking(false);
-        isSpeakingRef.current = false;
-      }
-    }, 50);
+    recordAiUtterance(trimmed);
+    audioQueueRef.current.push({ kind: 'browser', text: trimmed, turnId });
+    playNextAudioInQueue();
   };
 
-  // Speak an agent reply with the customer-service neural voice (Egyptian Shakir Neural)
+  // Speak an agent reply with the customer-service male neural voice (via the single serialized queue)
   const speakText = async (text: string) => {
-    if (!isSpeakerOn || typeof window === 'undefined') return;
+    if (!isSpeakerOnRef.current || typeof window === 'undefined') return;
     stopSpeaking();
 
-    // Strip any markdown symbols so TTS reads smoothly
     const cleanText = text.replace(/[\*\#\_`]/g, '').trim();
     if (!cleanText) return;
 
-    // Record AI utterance in rolling buffer for echo suppression
     recordAiUtterance(cleanText);
 
     const controller = new AbortController();
@@ -896,37 +1107,11 @@ export default function LivePhoneCallingPage() {
       const blob = await ApiClient.synthesizeSpeech(cleanText, controller.signal);
       if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audio.preload = 'auto';
-      audioRef.current = audio;
-      audioUrlRef.current = url;
-      const finish = () => {
-        if (audioRef.current !== audio) return;
-        recordAiUtterance(cleanText);
-        releaseAudio();
-        setIsSpeaking(false);
-        isSpeakingRef.current = false;
-        // In speaker mode: resume listening after reverb cooldown once AI finishes speaking
-        scheduleSpeakerMicResume(220);
-      };
-      audio.onplay = () => {
-        setIsSpeaking(true);
-        isSpeakingRef.current = true;
-        speechStartTimeRef.current = Date.now();
-        // In speaker mode: pause recognition while audio blasts from open speakers
-        if (audioModeRef.current === 'speaker') {
-          try {
-            recognitionRef.current?.abort();
-          } catch (e) {}
-        }
-      };
-      audio.onended = finish;
-      audio.onerror = finish;
-      await audio.play();
+      audioQueueRef.current.push({ kind: 'audio', url, text: cleanText });
+      playNextAudioInQueue();
     } catch (e) {
-      if (controller.signal.aborted) return; // superseded by barge-in or a newer reply
-      releaseAudio();
-      console.warn('Neural voice unavailable, using browser voice fallback:', e);
+      if (controller.signal.aborted) return;
+      console.warn('Neural voice unavailable, using serialized male browser voice fallback:', e);
       speakWithBrowserVoice(cleanText);
     } finally {
       if (ttsAbortRef.current === controller) ttsAbortRef.current = null;
@@ -940,11 +1125,14 @@ export default function LivePhoneCallingPage() {
     if (msgTurnId > activeServerTurnRef.current) {
       activeServerTurnRef.current = msgTurnId;
       activeTurnIdRef.current = msgTurnId;
+      turnReceivedAudioRef.current = false;
+      turnFallbackSpokenRef.current = false;
     }
 
     // Drop stale audio/text/tool frames from an interrupted or superseded turn
     const isInterruptibleFrame =
       msgType === 'audio_chunk' ||
+      msgType === 'tts_fallback' ||
       msgType === 'text_delta' ||
       msgType === 'text_done' ||
       msgType === 'tool_start' ||
@@ -982,6 +1170,7 @@ export default function LivePhoneCallingPage() {
         setOrderDraft(mapOrderPayloadToDraft(data.order));
       }
       if (isSpeakerOnRef.current) {
+        stopSpeaking(false);
         if (data.audio) {
           enqueueBase64Audio(data.audio, greetText);
         } else {
@@ -1052,7 +1241,17 @@ export default function LivePhoneCallingPage() {
         }));
       }
       if (data.data && isSpeakerOnRef.current) {
+        turnReceivedAudioRef.current = true;
         enqueueBase64Audio(data.data, data.text, msgTurnId);
+      }
+    } else if (msgType === 'tts_fallback') {
+      if (msgTurnId > 0 && msgTurnId <= interruptedTurnRef.current) {
+        return;
+      }
+      const fbText = String(data.text || '').replace(/[\*\#\_`]/g, '').trim();
+      if (fbText && isSpeakerOnRef.current) {
+        turnFallbackSpokenRef.current = true;
+        speakWithBrowserVoice(fbText, msgTurnId);
       }
     } else if (msgType === 'tool_start') {
       if (!firstChunkReceivedRef.current && turnStartTimeRef.current > 0) {
@@ -1122,8 +1321,20 @@ export default function LivePhoneCallingPage() {
       if (data.order) {
         setOrderDraft(mapOrderPayloadToDraft(data.order));
       }
-      // If all audio already finished (or no audio was queued), resume listening cleanly after cooldown
-      scheduleSpeakerMicResume(220);
+      // Guarantee spoken reply even if upstream neural TTS failed and emitted 0 audio_chunks
+      const finalReplyText = String(data.content || '').replace(/[\*\#\_`]/g, '').trim();
+      if (
+        finalReplyText &&
+        isSpeakerOnRef.current &&
+        !turnReceivedAudioRef.current &&
+        !turnFallbackSpokenRef.current &&
+        !(msgTurnId > 0 && msgTurnId <= interruptedTurnRef.current)
+      ) {
+        turnFallbackSpokenRef.current = true;
+        speakWithBrowserVoice(finalReplyText, msgTurnId);
+      }
+      // Ensure listening resumes once all queued audio finishes playing
+      scheduleSpeakerMicResume(audioModeRef.current === 'speaker' ? 480 : 120);
     } else if (msgType === 'barge_in_ack') {
       // Only clear streaming/loading if no brand-new turn was just dispatched
       if (!turnStartTimeRef.current) {
@@ -1273,6 +1484,10 @@ export default function LivePhoneCallingPage() {
 
   // Start outgoing call flow
   const handleStartCall = () => {
+    // Synchronously unlock audio playback & start mic permission inside the direct click gesture
+    unlockPlaybackAudio();
+    initMicrophoneStream().catch(() => {});
+
     setCallState('ringing');
     callStateRef.current = 'ringing';
     setCallDuration(0);
@@ -1288,6 +1503,9 @@ export default function LivePhoneCallingPage() {
     wsRetryCountRef.current = 0;
     lastSentTranscriptRef.current = { norm: '', at: 0 };
     pendingFinalTranscriptRef.current = '';
+    usingAudioFallbackRef.current = false;
+    setUsingAudioFallback(false);
+    webSpeechNetworkErrorsRef.current = 0;
 
     // Ringing sound simulation
     try {
@@ -1303,6 +1521,8 @@ export default function LivePhoneCallingPage() {
       setCallState('connected');
       callStateRef.current = 'connected';
       shouldListenRef.current = true;
+      // Arm microphone listening immediately as soon as the call connects
+      startContinuousListening();
 
       try {
         const freshToken = await tokenPromise;
@@ -1401,7 +1621,13 @@ export default function LivePhoneCallingPage() {
   const handleSendMessage = async (textToSend?: string) => {
     const rawText = (textToSend !== undefined ? textToSend : inputSpeech).trim();
     const text = normalizeArabicFoodTranscript(rawText);
-    if (!text || isLoadingRef.current) return;
+    if (!text) return;
+
+    // If caller speaks or sends a fresh message while a previous AI turn is still thinking/speaking,
+    // immediately supersede/interrupt the previous turn instead of silently dropping the caller's message.
+    if (isLoadingRef.current || isSpeakingRef.current || isAiTurnStreamingRef.current) {
+      stopSpeaking(true);
+    }
 
     if (callStateRef.current !== 'connected') {
       setCallState('connected');
@@ -1423,6 +1649,8 @@ export default function LivePhoneCallingPage() {
     const sendTime = window.performance.now();
     turnStartTimeRef.current = sendTime;
     firstChunkReceivedRef.current = false;
+    turnReceivedAudioRef.current = false;
+    turnFallbackSpokenRef.current = false;
 
     const userMsg: Message = {
       id: 'usr-' + Date.now(),
@@ -1593,6 +1821,66 @@ export default function LivePhoneCallingPage() {
             const level = Math.min(100, Math.round((avg / 128) * 100));
             setMicLevel(level);
             micLevelRef.current = level;
+
+            // In headset mode (no speaker bleed into mic), raw voice energy can trigger ultra-fast barge-in.
+            // In speaker mode, speech-verified non-echo barge-in in recognition.onresult handles interruption
+            // so the AI's own speaker output NEVER interrupts itself.
+            const aiCurrentlySpeaking =
+              isSpeakingRef.current ||
+              isPlayingAudioRef.current ||
+              (typeof window !== 'undefined' && !!window.speechSynthesis?.speaking);
+            // Detect silent/deaf Web Speech API: if user is clearly talking into the mic (level >= 14)
+            // for ~2.5s while Web Speech API returns zero results, switch automatically to Groq Whisper!
+            if (
+              callStateRef.current === 'connected' &&
+              !isMutedRef.current &&
+              !isOnHoldRef.current &&
+              shouldListenRef.current &&
+              !usingAudioFallbackRef.current &&
+              !aiCurrentlySpeaking &&
+              level >= 14 &&
+              Date.now() - lastWebSpeechResultAtRef.current > 3000
+            ) {
+              loudMicWithoutResultFramesRef.current += 1;
+              if (loudMicWithoutResultFramesRef.current >= 140) {
+                loudMicWithoutResultFramesRef.current = 0;
+                console.warn('[STT Watchdog] Mic is hearing speech but Web Speech API returned no results; switching to Groq Whisper MediaRecorder.');
+                try {
+                  if (recognitionRef.current) {
+                    recognitionRef.current.onend = null;
+                    recognitionRef.current.onerror = null;
+                    recognitionRef.current.onresult = null;
+                    recognitionRef.current.abort();
+                    recognitionRef.current = null;
+                  }
+                } catch {}
+                isStartingRef.current = false;
+                isListeningRef.current = false;
+                startMediaRecorderFallback();
+              }
+            } else if (level < 8 || aiCurrentlySpeaking) {
+              loudMicWithoutResultFramesRef.current = Math.max(0, loudMicWithoutResultFramesRef.current - 2);
+            }
+
+            if (
+              audioModeRef.current === 'headset' &&
+              callStateRef.current === 'connected' &&
+              !isMutedRef.current &&
+              !isOnHoldRef.current &&
+              aiCurrentlySpeaking &&
+              Date.now() - speechStartTimeRef.current > 500 &&
+              level >= 20
+            ) {
+              highEnergyFramesRef.current += 1;
+              if (highEnergyFramesRef.current >= 6) {
+                highEnergyFramesRef.current = 0;
+                stopSpeaking(true);
+                setWasInterrupted(true);
+                setTimeout(() => setWasInterrupted(false), 2500);
+              }
+            } else {
+              highEnergyFramesRef.current = 0;
+            }
           }
           animFrameRef.current = requestAnimationFrame(updateVolume);
         };
@@ -1635,6 +1923,7 @@ export default function LivePhoneCallingPage() {
         return;
       }
 
+      usingAudioFallbackRef.current = true;
       setUsingAudioFallback(true);
       isStartingRef.current = false;
       isListeningRef.current = true;
@@ -1689,16 +1978,17 @@ export default function LivePhoneCallingPage() {
           return;
         }
 
-        const aiActiveInSpeakerMode =
+        // In laptop speaker mode, keep MediaRecorder paused while AI audio plays + 480ms reverb tail
+        // so laptop speaker output NEVER loops back into the mic. In headset mode, full-duplex stays active!
+        if (
           audioModeRef.current === 'speaker' &&
           (isSpeakingRef.current ||
-            isAiTurnStreamingRef.current ||
             isPlayingAudioRef.current ||
-            audioQueueRef.current.length > 0);
-        if (aiActiveInSpeakerMode) {
-          if (mediaRecorderRef.current) {
-            discardRecorder();
-          }
+            audioQueueRef.current.length > 0 ||
+            isAiTurnStreamingRef.current ||
+            (lastAiSpeechEndedAtRef.current > 0 && Date.now() - lastAiSpeechEndedAtRef.current < 480))
+        ) {
+          discardRecorder();
           return;
         }
 
@@ -1713,12 +2003,14 @@ export default function LivePhoneCallingPage() {
 
         const activeRecorder = mediaRecorderRef.current;
         if (!activeRecorder || activeRecorder.state === 'inactive') {
-          const onsetThreshold = isSpeakingRef.current ? 0.045 : 0.022;
-          if (rms >= onsetThreshold && !isLoadingRef.current) {
+          const aiActive = isSpeakingRef.current || isAiTurnStreamingRef.current || isLoadingRef.current;
+          // Natural microphone sensitivity so laptop & headset mics capture every Arabic phrase reliably
+          const onsetThreshold = aiActive ? 0.032 : 0.014;
+          if (rms >= onsetThreshold) {
             speechOnsetFrames += 1;
-            const requiredFrames = isSpeakingRef.current ? 3 : 2;
+            const requiredFrames = aiActive ? 3 : 2;
             if (speechOnsetFrames >= requiredFrames) {
-              if (isSpeakingRef.current && now - speechStartTimeRef.current > 700) {
+              if (aiActive && (now - speechStartTimeRef.current > 550 || !isSpeakingRef.current)) {
                 stopSpeaking(true);
                 setWasInterrupted(true);
                 setTimeout(() => setWasInterrupted(false), 3000);
@@ -1795,11 +2087,11 @@ export default function LivePhoneCallingPage() {
             speechOnsetFrames = 0;
           }
         } else {
-          // Recorder is actively capturing speech burst; monitor trailing silence
-          if (rms >= 0.016) {
+          // Recorder is actively capturing speech burst; wait patiently for natural pauses
+          if (rms >= 0.010) {
             lastSpeechMs = now;
           }
-          if (now - lastSpeechMs >= 620 || now - speechStartMs >= 12000) {
+          if (now - lastSpeechMs >= 1300 || now - speechStartMs >= 18000) {
             try {
               activeRecorder.stop();
             } catch (e) {
@@ -1820,14 +2112,15 @@ export default function LivePhoneCallingPage() {
     if (isMutedRef.current || isOnHoldRef.current || callStateRef.current !== 'connected') {
       return;
     }
-    // In speaker mode, never open mic while AI is speaking or audio chunks are queued/streaming
+    // In laptop speaker mode, wait until AI finishes speaking to avoid acoustic self-hearing loop
     if (
       audioModeRef.current === 'speaker' &&
-      (isSpeakingRef.current || isAiTurnStreamingRef.current || isPlayingAudioRef.current || audioQueueRef.current.length > 0)
+      (isSpeakingRef.current || isPlayingAudioRef.current || audioQueueRef.current.length > 0)
     ) {
       return;
     }
-    if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
+    // Always keep mic listening for full-duplex barge-in in both speaker and headset modes
+    if (usingAudioFallbackRef.current || !('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
       if (typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined') {
         startMediaRecorderFallback();
       }
@@ -1859,13 +2152,19 @@ export default function LivePhoneCallingPage() {
       const incompleteTrailingWords = new Set([
         'عاوز', 'عايز', 'عاوزه', 'عاوزة', 'عايزه', 'وعاوز', 'وعايز',
         'اريد', 'نريد', 'واريد', 'محتاج', 'حابب', 'ممكن',
-        'طب', 'طيب', 'هات', 'اعطني', 'ضيف', 'ضف', 'زود', 'وزود',
+        'طب', 'طيب', 'هات', 'اعطني', 'ضيف', 'ضف', 'زود', 'وزود', 'يزود', 'تزود', 'ازود',
+        'زياده', 'زيادة', 'اكسترا', 'إكسترا', 'بس', 'يعني', 'وبعدين', 'عليها', 'عليه', 'فيها', 'فيه',
+        'حجم', 'مقاس',
         'واحد', 'اتنين', 'اثنين', 'تلاته', 'ثلاثه', 'اربعه', 'خمسه',
         'و', 'او', 'مع', 'بدون', 'في', 'علي', 'الي', 'من', 'كمان', 'وكمان',
         'عنواني', 'العنوان', 'شارع', 'بجوار', 'جنب', 'قدام', 'امام', 'عماره', 'برج', 'لو', 'سمحت',
       ]);
       const starterOnlyWords = new Set([
-        'انا', 'طب', 'طيب', 'ممكن', 'عاوز', 'عايز', 'اريد', 'نريد', 'محتاج', 'حابب', 'هات',
+        'انا', 'طب', 'طيب', 'ممكن', 'عاوز', 'عايز', 'اريد', 'نريد', 'محتاج', 'حابب', 'هات', 'و',
+      ]);
+      const quickConfirmPhrases = new Set([
+        'نعم', 'ايوه', 'اه', 'تمام', 'لا', 'اكد', 'تاكيد', 'ايوه اكد', 'نعم اكد',
+        'استلام', 'استلام من الفرع', 'توصيل', 'دليفري', 'ديليفري', 'خلاص', 'بس كده',
       ]);
 
       const flushBufferedUtterance = (rawUtterance: string) => {
@@ -1875,7 +2174,15 @@ export default function LivePhoneCallingPage() {
         setInterimTranscript('');
         if (cleaned.length < 2) return;
 
-        if (isSelfEcho(cleaned, recentAiUtterancesRef.current, isSpeakingRef.current || isAiTurnStreamingRef.current)) {
+        if (
+          isSelfEcho(
+            cleaned,
+            recentAiUtterancesRef.current,
+            isSpeakingRef.current || isAiTurnStreamingRef.current,
+            audioModeRef.current,
+            lastAiSpeechEndedAtRef.current
+          )
+        ) {
           console.warn('[Echo Shield] Blocked self-speech feedback loop:', cleaned);
           return;
         }
@@ -1891,23 +2198,26 @@ export default function LivePhoneCallingPage() {
           return;
         }
 
-        if (isLoadingRef.current && !isSpeakingRef.current && nowMs - lastSentTranscriptRef.current.at < 2000) {
-          return;
-        }
-
-        if (isSpeakingRef.current) {
+        if (isSpeakingRef.current || isAiTurnStreamingRef.current || isLoadingRef.current) {
           triggerBargeIn(true, cleaned);
         }
         handleSendMessageRef.current(cleaned);
       };
 
       recognition.onstart = () => {
+        if (speechStartWatchdogRef.current) {
+          clearTimeout(speechStartWatchdogRef.current);
+          speechStartWatchdogRef.current = null;
+        }
         isStartingRef.current = false;
         isListeningRef.current = true;
         processedFinalIndices.clear();
-        pendingFinalTranscriptRef.current = '';
         setIsListening(true);
-        setInterimTranscript('');
+        if (pendingFinalTranscriptRef.current) {
+          setInterimTranscript(pendingFinalTranscriptRef.current);
+        } else {
+          setInterimTranscript('');
+        }
       };
 
       // Instant Barge-In: detect voice when caller intentionally speaks to interrupt
@@ -1921,15 +2231,12 @@ export default function LivePhoneCallingPage() {
         }
 
         // Echo protection: candidate text must not be an echo of AI speech
-        if (candidateText && isSelfEcho(candidateText, recentAiUtterancesRef.current, true)) {
+        if (
+          candidateText &&
+          isSelfEcho(candidateText, recentAiUtterancesRef.current, true, audioModeRef.current, lastAiSpeechEndedAtRef.current)
+        ) {
           return;
         }
-
-        if (interimSilenceTimerRef.current) {
-          clearTimeout(interimSilenceTimerRef.current);
-          interimSilenceTimerRef.current = null;
-        }
-        lastInterimTextRef.current = '';
 
         stopSpeaking(true);
         setWasInterrupted(true);
@@ -1937,17 +2244,17 @@ export default function LivePhoneCallingPage() {
       };
 
       recognition.onspeechstart = () => {
-        // In speaker mode, the speakers are playing into the mic — never interrupt on raw sound detection
-        if (audioModeRef.current === 'speaker') {
-          return;
-        }
-        // In headset mode, require grace period + noticeable voice energy
-        if (Date.now() - speechStartTimeRef.current > 700 && micLevelRef.current > 12) {
+        // In headset mode, allow immediate sound-onset barge-in; in speaker mode, onresult handles
+        // echo-verified barge-in so the AI's speaker output never interrupts itself.
+        if (audioModeRef.current === 'headset' && Date.now() - speechStartTimeRef.current > 450 && micLevelRef.current > 12) {
           triggerBargeIn();
         }
       };
 
       recognition.onresult = (event: any) => {
+        lastWebSpeechResultAtRef.current = Date.now();
+        loudMicWithoutResultFramesRef.current = 0;
+
         let newFinalChunk = '';
         let currentInterim = '';
         for (let i = event.resultIndex; i < event.results.length; ++i) {
@@ -1963,13 +2270,30 @@ export default function LivePhoneCallingPage() {
 
         if (newFinalChunk.trim()) {
           const normalizedChunk = normalizeArabicFoodTranscript(newFinalChunk.trim());
-          if (!isSelfEcho(normalizedChunk, recentAiUtterancesRef.current, isSpeakingRef.current || isAiTurnStreamingRef.current)) {
+          if (
+            !isSelfEcho(
+              normalizedChunk,
+              recentAiUtterancesRef.current,
+              isSpeakingRef.current || isAiTurnStreamingRef.current,
+              audioModeRef.current,
+              lastAiSpeechEndedAtRef.current
+            )
+          ) {
             pendingFinalTranscriptRef.current = `${pendingFinalTranscriptRef.current} ${normalizedChunk}`.trim();
           }
         }
 
         const trimmedInterim = normalizeArabicFoodTranscript(currentInterim.trim());
-        if (trimmedInterim && isSelfEcho(trimmedInterim, recentAiUtterancesRef.current, isSpeakingRef.current)) {
+        if (
+          trimmedInterim &&
+          isSelfEcho(
+            trimmedInterim,
+            recentAiUtterancesRef.current,
+            isSpeakingRef.current,
+            audioModeRef.current,
+            lastAiSpeechEndedAtRef.current
+          )
+        ) {
           return;
         }
 
@@ -1980,9 +2304,10 @@ export default function LivePhoneCallingPage() {
           return;
         }
 
-        if (isSpeakingRef.current) {
-          const lastIsFinal = event.results[event.results.length - 1]?.isFinal === true;
-          triggerBargeIn(lastIsFinal, combinedCandidate);
+        webSpeechNetworkErrorsRef.current = 0;
+
+        if (isSpeakingRef.current || isAiTurnStreamingRef.current) {
+          triggerBargeIn(true, combinedCandidate);
         }
 
         setInterimTranscript(combinedCandidate);
@@ -1999,30 +2324,48 @@ export default function LivePhoneCallingPage() {
         const hasTrailingConnector =
           incompleteTrailingWords.has(lastToken) ||
           (tokensForEndCheck.length === 1 && starterOnlyWords.has(tokensForEndCheck[0]));
+        const isQuickConfirm = quickConfirmPhrases.has(cleanCheck);
         const gotFinalResult = event.results[event.results.length - 1]?.isFinal === true;
-        const silenceWaitMs = hasTrailingConnector
-          ? 1450
-          : gotFinalResult && cleanCheck.length >= 2
-          ? 420
-          : 850;
 
-        interimSilenceTimerRef.current = setTimeout(() => {
-          interimSilenceTimerRef.current = null;
-          const fullUtterance = normalizeArabicFoodTranscript(lastInterimTextRef.current || pendingFinalTranscriptRef.current);
-          const normCheck = normalizeVoiceText(fullUtterance);
-          const delayedTokens = normCheck ? normCheck.split(/\s+/).filter(Boolean) : [];
-          const delayedLast = delayedTokens[delayedTokens.length - 1] || '';
-          if (
-            !normCheck ||
-            (!gotFinalResult && delayedTokens.length <= 3 && incompleteTrailingWords.has(delayedLast)) ||
-            isSpeakingRef.current ||
-            isLoadingRef.current ||
-            isAiTurnStreamingRef.current
-          ) {
-            return;
+        // Patient end-of-turn timers so natural mid-sentence pauses never cut the caller off
+        const silenceWaitMs = hasTrailingConnector
+          ? 2000
+          : gotFinalResult && isQuickConfirm
+          ? 650
+          : gotFinalResult && cleanCheck.length >= 2
+          ? 1100
+          : 1400;
+
+        const scheduleFlush = (delayMs: number, extensionsLeft: number) => {
+          if (interimSilenceTimerRef.current) {
+            clearTimeout(interimSilenceTimerRef.current);
           }
-          flushBufferedUtterance(fullUtterance);
-        }, silenceWaitMs);
+          interimSilenceTimerRef.current = setTimeout(() => {
+            interimSilenceTimerRef.current = null;
+            // Only extend if loud active speech is currently in progress (above ambient room noise)
+            if (
+              extensionsLeft > 0 &&
+              !isMutedRef.current &&
+              !isSpeakingRef.current &&
+              micLevelRef.current > 35
+            ) {
+              scheduleFlush(550, extensionsLeft - 1);
+              return;
+            }
+            const fullUtterance = normalizeArabicFoodTranscript(lastInterimTextRef.current || pendingFinalTranscriptRef.current);
+            const normCheck = normalizeVoiceText(fullUtterance);
+            const delayedTokens = normCheck ? normCheck.split(/\s+/).filter(Boolean) : [];
+            if (
+              !normCheck ||
+              (delayedTokens.length === 1 && starterOnlyWords.has(delayedTokens[0]))
+            ) {
+              return;
+            }
+            flushBufferedUtterance(fullUtterance);
+          }, delayMs);
+        };
+
+        scheduleFlush(silenceWaitMs, 2);
       };
 
       recognition.onerror = (e: any) => {
@@ -2033,6 +2376,25 @@ export default function LivePhoneCallingPage() {
           setIsListening(false);
           return;
         }
+        if (e.error === 'network' || e.error === 'audio-capture') {
+          webSpeechNetworkErrorsRef.current += 1;
+          console.warn('Web Speech API error:', e.error, 'count=', webSpeechNetworkErrorsRef.current);
+          if (
+            webSpeechNetworkErrorsRef.current >= 2 &&
+            typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+            typeof MediaRecorder !== 'undefined'
+          ) {
+            console.warn('Switching STT automatically to MediaRecorder + Groq Whisper fallback.');
+            try {
+              recognition.onend = null;
+              recognition.abort();
+            } catch {}
+            recognitionRef.current = null;
+            isListeningRef.current = false;
+            startMediaRecorderFallback();
+            return;
+          }
+        }
         if (e.error !== 'no-speech' && e.error !== 'aborted') {
           console.debug('Speech recognition event:', e.error);
         }
@@ -2041,15 +2403,12 @@ export default function LivePhoneCallingPage() {
       recognition.onend = () => {
         isStartingRef.current = false;
         isListeningRef.current = false;
-        if (interimSilenceTimerRef.current) {
-          clearTimeout(interimSilenceTimerRef.current);
-          interimSilenceTimerRef.current = null;
-        }
         const bufferedFinal = pendingFinalTranscriptRef.current.trim();
-        pendingFinalTranscriptRef.current = '';
-        lastInterimTextRef.current = '';
+        // Keep bufferedFinal alive across Chrome's automatic WebSpeech restarts so mid-sentence pauses aren't chopped.
+        // Only schedule a delayed flush if no timer is already pending (new speech after restart will cancel it).
         if (
           bufferedFinal.length >= 2 &&
+          !interimSilenceTimerRef.current &&
           callStateRef.current === 'connected' &&
           !isMutedRef.current &&
           !isOnHoldRef.current &&
@@ -2058,35 +2417,54 @@ export default function LivePhoneCallingPage() {
           !isLoadingRef.current &&
           !isAiTurnStreamingRef.current
         ) {
-          flushBufferedUtterance(bufferedFinal);
+          interimSilenceTimerRef.current = setTimeout(() => {
+            interimSilenceTimerRef.current = null;
+            const latest = (lastInterimTextRef.current || pendingFinalTranscriptRef.current).trim();
+            if (
+              latest.length >= 2 &&
+              callStateRef.current === 'connected' &&
+              !isMutedRef.current &&
+              !isOnHoldRef.current &&
+              !isSpeakingRef.current &&
+              !isLoadingRef.current &&
+              !isAiTurnStreamingRef.current
+            ) {
+              flushBufferedUtterance(latest);
+            }
+          }, 1200);
         }
-        // In speaker mode: if AI is currently speaking or streaming, do not restart recognition until AI turn finishes!
-        if (
+        // Automatically restart speech recognition while call is connected and not muted
+        // (In laptop speaker mode, wait for AI speech to finish before restarting; in headset mode, stay 100% always-on)
+        const speakerAiBusy =
           audioModeRef.current === 'speaker' &&
-          (isSpeakingRef.current || isAiTurnStreamingRef.current || isPlayingAudioRef.current || audioQueueRef.current.length > 0)
-        ) {
-          setIsListening(false);
-          return;
-        }
-        // Automatically restart speech recognition while call is connected and not muted (hands-free normal phone call)
+          (isSpeakingRef.current ||
+            isPlayingAudioRef.current ||
+            audioQueueRef.current.length > 0 ||
+            isAiTurnStreamingRef.current);
         if (
           callStateRef.current === 'connected' &&
           !isMutedRef.current &&
           !isOnHoldRef.current &&
-          shouldListenRef.current
+          shouldListenRef.current &&
+          !usingAudioFallbackRef.current &&
+          !speakerAiBusy
         ) {
           setTimeout(() => {
+            const stillBusyInSpeaker =
+              audioModeRef.current === 'speaker' &&
+              (isSpeakingRef.current ||
+                isPlayingAudioRef.current ||
+                audioQueueRef.current.length > 0 ||
+                isAiTurnStreamingRef.current);
             if (
               callStateRef.current === 'connected' &&
               !isMutedRef.current &&
               !isOnHoldRef.current &&
               shouldListenRef.current &&
+              !usingAudioFallbackRef.current &&
+              !stillBusyInSpeaker &&
               !isListeningRef.current &&
-              !isStartingRef.current &&
-              !(
-                audioModeRef.current === 'speaker' &&
-                (isSpeakingRef.current || isAiTurnStreamingRef.current || isPlayingAudioRef.current || audioQueueRef.current.length > 0)
-              )
+              !isStartingRef.current
             ) {
               try {
                 isStartingRef.current = true;
@@ -2096,14 +2474,37 @@ export default function LivePhoneCallingPage() {
                 startContinuousListening();
               }
             }
-          }, 250);
-        } else {
+          }, 180);
+        } else if (!usingAudioFallbackRef.current) {
           setIsListening(false);
           setInterimTranscript('');
         }
       };
 
       recognitionRef.current = recognition;
+      if (speechStartWatchdogRef.current) {
+        clearTimeout(speechStartWatchdogRef.current);
+      }
+      speechStartWatchdogRef.current = setTimeout(() => {
+        speechStartWatchdogRef.current = null;
+        if (
+          isStartingRef.current &&
+          !isListeningRef.current &&
+          callStateRef.current === 'connected' &&
+          !isMutedRef.current &&
+          !isOnHoldRef.current &&
+          shouldListenRef.current
+        ) {
+          console.warn('[STT Watchdog] Web Speech API failed to start in 3s; switching to Groq Whisper fallback.');
+          isStartingRef.current = false;
+          try {
+            recognition.onend = null;
+            recognition.abort();
+          } catch {}
+          recognitionRef.current = null;
+          startMediaRecorderFallback();
+        }
+      }, 3000);
       recognition.start();
       if (micPermission !== 'granted') {
         initMicrophoneStream().catch(() => {});
@@ -2473,7 +2874,7 @@ export default function LivePhoneCallingPage() {
                       })}
                     </div>
 
-                    {/* Live Mic Diagnostic Status Pill */}
+                    {/* Live Unified Voice Turn-State Pill */}
                     {!isOnHold && (
                       <div className="mt-1.5 flex items-center justify-center gap-2 text-[10px]">
                         {micPermission === 'denied' ? (
@@ -2485,16 +2886,33 @@ export default function LivePhoneCallingPage() {
                             <AlertTriangle className="h-3 w-3 text-rose-400" /> الميكروفون محجوب • اضغط للسماح
                           </button>
                         ) : isMuted ? (
-                          <span className="text-slate-400 flex items-center gap-1 bg-white/5 px-2 py-0.5 rounded-full">
+                          <span className="text-slate-400 flex items-center gap-1 bg-white/5 px-2.5 py-0.5 rounded-full">
                             <MicOff className="h-3 w-3 text-rose-400" /> تم كتم صوت الميكروفون
                           </span>
-                        ) : micLevel > 5 ? (
-                          <span className="text-emerald-300 font-bold flex items-center gap-1 bg-emerald-500/20 px-2.5 py-0.5 rounded-full border border-emerald-500/40 animate-pulse">
+                        ) : wasInterrupted ? (
+                          <span className="text-emerald-200 font-bold flex items-center gap-1.5 bg-emerald-500/25 px-3 py-0.5 rounded-full border border-emerald-400/40">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 animate-ping" />
+                            تمت المقاطعة — تفضل بالحديث
+                          </span>
+                        ) : isSpeaking ? (
+                          <span className="text-teal-200 font-semibold flex items-center gap-1.5 bg-teal-500/20 px-3 py-0.5 rounded-full border border-teal-400/35">
+                            <Volume2 className="h-3 w-3 text-teal-300" />
+                            {audioMode === 'speaker'
+                              ? 'يتحدث الآن — منع الصدى نشط (اضغط مقاطعة أو Space)'
+                              : 'يتحدث الآن — يمكنك مقاطعته بالصوت مباشرة'}
+                          </span>
+                        ) : isLoading ? (
+                          <span className="text-amber-200 font-semibold flex items-center gap-1.5 bg-amber-500/15 px-3 py-0.5 rounded-full border border-amber-400/35">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-300 animate-ping" />
+                            يفكر ويسجل...
+                          </span>
+                        ) : micLevel > 5 || interimTranscript ? (
+                          <span className="text-emerald-300 font-bold flex items-center gap-1.5 bg-emerald-500/20 px-3 py-0.5 rounded-full border border-emerald-500/40">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
-                            جاري التحدث...
+                            يستمع إليك...
                           </span>
                         ) : (
-                          <span className="text-emerald-400/90 flex items-center gap-1 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/25">
+                          <span className="text-emerald-400/90 flex items-center gap-1.5 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/25">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                             الميكروفون متصل ومستعد
                           </span>
@@ -2609,32 +3027,63 @@ export default function LivePhoneCallingPage() {
 
                   {/* Real-Time Hands-Free Always-Open Microphone Banner */}
                   {!isMuted && !isOnHold && (
-                    <div className="px-3 py-1.5 bg-emerald-500/10 border-t border-emerald-500/20 text-xs text-emerald-300 flex items-center justify-between">
-                      <div className="flex items-center gap-2 truncate">
-                        <span className={`h-2 w-2 rounded-full ${isListening ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'} flex-shrink-0`} />
-                        <span className="font-bold flex-shrink-0">
-                          {usingAudioFallback ? 'المايك المفتوح (تسجيل مباشر):' : 'المايك المفتوح:'}
+                    <div className="px-3 py-1.5 bg-emerald-500/10 border-t border-emerald-500/20 text-[11px] text-emerald-300 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span className={`h-2 w-2 rounded-full ${isListening ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'} shrink-0`} />
+                        <span className="font-bold shrink-0">
+                          {usingAudioFallback ? 'المايك المباشر:' : 'المايك:'}
                         </span>
-                        <span className="text-white/90 truncate text-[11px]">
-                          {interimTranscript || (isListening ? 'تحدث مباشرة بكل راحة دون الحاجة للضغط على أي زر' : 'اضغط لتشغيل المايك')}
+                        <span className="text-white/90 truncate text-[10.5px]" dir="auto">
+                          {interimTranscript || (isListening ? 'تحدث مباشرة بكل راحة' : 'اضغط لتشغيل المايك')}
                         </span>
                       </div>
-                      {!isListening ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
-                            shouldListenRef.current = true;
-                            initMicrophoneStream().then(() => startContinuousListening());
+                            const nextMode = audioMode === 'speaker' ? 'headset' : 'speaker';
+                            setAudioMode(nextMode);
+                            audioModeRef.current = nextMode;
+                            if (callState === 'connected' && !isMuted && !isOnHold) {
+                              startContinuousListening();
+                            }
                           }}
-                          className="text-[9px] text-white bg-emerald-600 hover:bg-emerald-500 px-2.5 py-0.5 rounded ml-2 flex-shrink-0 font-bold transition shadow-sm"
+                          className={`px-2 py-0.5 rounded-md border text-[9.5px] font-bold transition flex items-center gap-1 ${
+                            audioMode === 'speaker'
+                              ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
+                              : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
+                          }`}
+                          title={
+                            audioMode === 'speaker'
+                              ? 'وضع مكبر الصوت (سبيكر). اضغط للتبديل لسماعات الأذن.'
+                              : 'وضع سماعات الأذن. اضغط للتبديل لمكبر الصوت.'
+                          }
                         >
-                          تشغيل المايك
+                          {audioMode === 'speaker' ? (
+                            <>
+                              <Volume2 className="h-3 w-3" />
+                              <span>سبيكر</span>
+                            </>
+                          ) : (
+                            <>
+                              <Headphones className="h-3 w-3" />
+                              <span>سماعة</span>
+                            </>
+                          )}
                         </button>
-                      ) : (
-                        <span className="text-[9px] text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30 ml-2 flex-shrink-0 font-bold">
-                          متصل ومستعد
-                        </span>
-                      )}
+                        {!isListening && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              shouldListenRef.current = true;
+                              initMicrophoneStream().then(() => startContinuousListening());
+                            }}
+                            className="text-[9.5px] text-white bg-emerald-600 hover:bg-emerald-500 px-2 py-0.5 rounded-md font-bold transition shadow-sm"
+                          >
+                            تشغيل
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -2664,45 +3113,10 @@ export default function LivePhoneCallingPage() {
                       }}
                       className="flex items-center gap-2"
                     >
-                      {/* Audio Device Mode Pill */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextMode = audioMode === 'speaker' ? 'headset' : 'speaker';
-                          setAudioMode(nextMode);
-                          audioModeRef.current = nextMode;
-                          if (callState === 'connected' && !isMuted && !isOnHold) {
-                            startContinuousListening();
-                          }
-                        }}
-                        className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold transition flex-shrink-0 flex items-center gap-1 shadow-sm ${
-                          audioMode === 'speaker'
-                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
-                            : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
-                        }`}
-                        title={
-                          audioMode === 'speaker'
-                            ? 'وضع مكبر الصوت (سبيكر). اضغط للتبديل لسماعات الأذن.'
-                            : 'وضع سماعات الأذن. اضغط للتبديل لمكبر الصوت.'
-                        }
-                      >
-                        {audioMode === 'speaker' ? (
-                          <span className="flex items-center gap-1">
-                            <Volume2 className="h-3.5 w-3.5" />
-                            <span>مكبر الصوت</span>
-                          </span>
-                        ) : (
-                          <span className="flex items-center gap-1">
-                            <Headphones className="h-3.5 w-3.5" />
-                            <span>سماعات الأذن</span>
-                          </span>
-                        )}
-                      </button>
-
                       <button
                         type="button"
                         onClick={handleMicToggle}
-                        className={`p-2.5 rounded-xl border transition flex-shrink-0 ${
+                        className={`p-2.5 rounded-xl border transition shrink-0 ${
                           !isMuted
                             ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400 shadow-sm'
                             : 'bg-rose-500/20 border-rose-500/40 text-rose-400'
@@ -2718,7 +3132,7 @@ export default function LivePhoneCallingPage() {
                         value={inputSpeech}
                         onChange={(e) => setInputSpeech(e.target.value)}
                         placeholder="تحدث بالمايك أو اكتب طلبك..."
-                        className="flex-1 min-w-0 bg-white/10 border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
+                        className="flex-1 min-w-0 bg-white/10 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
                       />
 
                       <button
@@ -2726,7 +3140,7 @@ export default function LivePhoneCallingPage() {
                         aria-label="إرسال الطلب"
                         title="إرسال الطلب"
                         disabled={!inputSpeech.trim() || isLoading}
-                        className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-40 flex-shrink-0"
+                        className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-40 shrink-0"
                       >
                         <Send className="h-4 w-4" />
                       </button>
@@ -2911,9 +3325,9 @@ export default function LivePhoneCallingPage() {
                     <span>TICKET #: {orderDraft.orderNumber ? `LPOS-${orderDraft.orderNumber}` : '[مسودة جديدة]'}</span>
                     <span>TERM: POS-01</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>CALLER: {orderDraft.customerName}</span>
-                    <span className="font-bold">
+                  <div className="flex justify-between items-baseline gap-3">
+                    <span className="truncate">CALLER: {orderDraft.customerName}</span>
+                    <span className="font-bold shrink-0">
                       {orderDraft.orderType === 'delivery' ? 'النوع: توصيل دليفري' : 'النوع: استلام من المطعم'}
                     </span>
                   </div>

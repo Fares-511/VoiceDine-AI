@@ -44,24 +44,24 @@ function useDebounce<T>(value: T, delay = 280): T {
 
 function MenuItemSkeleton() {
   return (
-    <div className="glass-card p-5 border border-white/10 rounded-2xl animate-pulse flex flex-col justify-between space-y-4 min-h-[220px]">
+    <div className="glass-card p-5 rounded-2xl animate-pulse flex flex-col justify-between space-y-4 min-h-[220px]">
       <div>
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1.5 w-2/3">
-            <div className="h-2.5 w-16 bg-indigo-500/20 rounded" />
-            <div className="h-4 w-36 bg-white/10 rounded" />
+          <div className="space-y-2 w-2/3">
+            <div className="h-2.5 w-16 bg-blue-100 rounded" />
+            <div className="h-4 w-36 bg-slate-200 rounded" />
           </div>
-          <div className="h-4 w-16 bg-emerald-500/20 rounded" />
+          <div className="h-4 w-16 bg-emerald-100 rounded" />
         </div>
-        <div className="mt-3 space-y-1.5">
-          <div className="h-3 w-full bg-white/5 rounded" />
-          <div className="h-3 w-4/5 bg-white/5 rounded" />
+        <div className="mt-3 space-y-2">
+          <div className="h-3 w-full bg-slate-100 rounded" />
+          <div className="h-3 w-4/5 bg-slate-100 rounded" />
         </div>
-        <div className="mt-3 h-10 w-full bg-indigo-500/10 rounded-xl" />
+        <div className="mt-3 h-10 w-full bg-slate-100 rounded-xl" />
       </div>
-      <div className="pt-4 border-t border-white/5 flex items-center justify-between">
-        <div className="h-3 w-20 bg-white/5 rounded" />
-        <div className="h-7 w-28 bg-white/10 rounded-xl" />
+      <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+        <div className="h-3 w-20 bg-slate-100 rounded" />
+        <div className="h-7 w-28 bg-slate-200/80 rounded-xl" />
       </div>
     </div>
   );
@@ -391,7 +391,7 @@ export default function MenuManagementPage() {
 
         {/* Category Filter & Semantic RAG Search Bar */}
         <div className="glass-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 overflow-x-auto flex-1 min-w-0 pb-1 lg:pb-0">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
             {categories.map((cat) => (
               <button
                 key={cat}
@@ -430,14 +430,14 @@ export default function MenuManagementPage() {
         </div>
 
         {ragResults !== null && debouncedSearch.trim().length >= 2 && (
-          <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/25 text-xs text-indigo-200">
+          <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-indigo-400" />
+              <Sparkles className="h-4 w-4 text-indigo-600 shrink-0" />
               <span>
                 نتائج الاسترجاع الدلالي الهجين (Vector + BM25 RAG) لعبارة: <strong>«{debouncedSearch}»</strong>
               </span>
             </div>
-            <span className="text-[11px] font-mono text-indigo-300">
+            <span className="text-[11px] font-mono font-semibold text-indigo-700 shrink-0">
               {isRagSearching ? 'Searching...' : `Top ${displayedItems.length} chunks`}
             </span>
           </div>
@@ -477,7 +477,7 @@ export default function MenuManagementPage() {
                             {item.category}
                           </span>
                           {typeof item.rag_score === 'number' && (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/30">
+                            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
                               RAG {Math.round(item.rag_score * 100)}%
                             </span>
                           )}

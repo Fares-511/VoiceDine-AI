@@ -1,17 +1,17 @@
-# Graph Report - Call center project  (2026-12-11)
+# Graph Report - Call center project  (2026-12-12)
 
 ## Corpus Check
-- 110 files · ~104,295 words
+- 110 files · ~110,049 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1229 nodes · 2823 edges · 95 communities (74 shown, 12 thin omitted)
-- Extraction: 90% EXTRACTED · 10% INFERRED · 0% AMBIGUOUS · INFERRED: 276 edges (avg confidence: 0.94)
+- 1253 nodes · 2886 edges · 93 communities (76 shown, 8 thin omitted)
+- Extraction: 90% EXTRACTED · 10% INFERRED · 0% AMBIGUOUS · INFERRED: 283 edges (avg confidence: 0.94)
 - Token cost: 0 input · 0 output
 
 ## Community Hubs (Navigation)
-- orchestrator.py
-- ._merge_display_modifiers
+- order_engine.py
+- normalize_arabic_text
 - ApiClient
 - test_audit_remediation.py
 - synthesize_speech
@@ -21,19 +21,19 @@
 - package.json
 - orders.py
 - compilerOptions
-- voice.py
+- security.py
 - create_sms_payment_link.py
 - ._ensure_menu_cache
 - parse_menu_text_heuristically
 - test_twilio_webhook.py
 - benchmark_voice_turn.py
-- .stream_message
+- .process_message
 - next.config.js
-- User
+- restaurants.py
 - VoiceDine AI — Requirements Gathering & Specification Document
 - SecurityAndTimingMiddleware
-- text_to_speech
-- lifespan
+- VoiceProfile
+- database.py
 - What You Must Do When Invoked
 - OrderEngine
 - escalations.py
@@ -42,7 +42,7 @@
 - graphify reference: extra exports and benchmark
 - Restaurant POS Integrations Skill
 - Twilio Voice & Telephony Skill
-- tts_service.py
+- resolve_voice_profile
 - VoiceDine Commercial Restaurant Voice SaaS Rules
 - realtime_audio_bridge.py
 - simulate_kds_events.py
@@ -71,43 +71,41 @@
 - extraction-spec.md
 - workflows/graphify.md
 - AppShell
-- ._maybe_recover_followup_item_customization
-- normalize_arabic_text
+- ._tool_modify_order_item
+- ._process_fallback_turn
 - MenuRAGEngine
 - auth.py
-- prewarm_tts_phrases
-- schemas/restaurant.py
-- layout.tsx
+- tts_service.py
+- User
+- analytics.py
 - ._augment_messages_with_rag
 - calls/page.tsx
-- security.py
+- cancellation_engine.py
+- publish_kds_event
 - _LRUAudioCache
-- prompt_builder.py
 - .initialize
-- _synthesize_with_elevenlabs
-- ._addon_polarity_and_topic
-- health_check
-- analytics.py
-- set_sqlite_pragma
-- _make_stream_chunks
+- _handle_kds_ws
+- ._generate_order_number
+- schemas/menu.py
+- _get_edge_tts_semaphore
 - orders/page.tsx
-- MenuService
+- text_to_speech
 - Settings
 - Project: VoiceDine AI — Restaurant Voice Call Center
-- models/__init__.py
+- MenuService
 - live-calls/page.tsx
 
 ## God Nodes (most connected - your core abstractions)
-1. `AIOrchestrator` - 102 edges
+1. `AIOrchestrator` - 105 edges
 2. `User` - 55 edges
 3. `OrderEngine` - 54 edges
 4. `ApiClient` - 50 edges
-5. `Restaurant` - 46 edges
-6. `normalize_arabic_text()` - 43 edges
+5. `Restaurant` - 48 edges
+6. `normalize_arabic_text()` - 45 edges
 7. `MenuService` - 37 edges
 8. `Order` - 34 edges
-9. `GUID` - 31 edges
-10. `Location` - 31 edges
+9. `Location` - 32 edges
+10. `GUID` - 31 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `AIOrchestrator` --uses--> `MenuRAGEngine`  [INFERRED]
@@ -124,27 +122,31 @@
 ## Import Cycles
 - None detected.
 
-## Communities (95 total, 12 thin omitted)
+## Communities (93 total, 8 thin omitted)
 
-### Community 1 - "._merge_display_modifiers"
-Cohesion: 0.29
-Nodes (4): Build a crisp MSA reply directly from verified tool outputs with modifier read-…, Merge OrderItemModifier names and comma-split special_instructions without…, Serialize an OrderItem including deduplicated modifiers and…, Format an added order item in crisp MSA including quantity, size, and modifiers.
+### Community 0 - "order_engine.py"
+Cohesion: 0.15
+Nodes (15): Serialize an SQLAlchemy Order model into a clean KDS ticket payload., serialize_order_for_kds(), OrderItem, OrderItemModifier, OrderType, PaymentMethod, str, Order, OrderItem, OrderItemModifier ORM models with deterministic state machine. (+7 more)
+
+### Community 1 - "normalize_arabic_text"
+Cohesion: 0.13
+Nodes (11): Build a crisp MSA reply directly from verified tool outputs with modifier read-…, Return True only when caller explicitly commands final order submission in this…, Merge OrderItemModifier names and comma-split special_instructions without…, Serialize an OrderItem including deduplicated modifiers and…, Keep a natural Arabic spoken name by stripping English parentheticals and slash…, Classify a menu item into mains, sides, drinks, or desserts (category-first,…, Generate a concise, menu-grounded upsell question based on what is missing from…, Format an added order item in crisp MSA including quantity, size, and modifiers. (+3 more)
 
 ### Community 3 - "test_audit_remediation.py"
-Cohesion: 0.14
-Nodes (38): get_settings(), init_db(), Async SQLAlchemy database engine and session management., Create all tables on startup and ensure new columns and indexes exist on legacy…, get_conversation_state(), FastAPI main application: entry point, CORS, lifespan, and router mounting., Call, CallStatus (+30 more)
+Cohesion: 0.06
+Nodes (86): AI Call Orchestrator: Manages the conversation flow, tool execution, and…, AI Tool Definitions: Strict schema definitions for LLM function calling.…, CallerLookupRequest, _evaluate_openai_readiness(), get_ai_status(), get_call_transcript(), list_calls(), lookup_caller() (+78 more)
 
 ### Community 4 - "synthesize_speech"
-Cohesion: 0.19
-Nodes (11): prepare_text_for_speech(), Synthesize via Edge TTS (Azure Neural voices) keeping crisp MSA voices first., Return MP3 audio bytes for ``text`` and the voice profile used., Normalize raw LLM text into natural spoken Egyptian colloquial Arabic., synthesize_speech(), _synthesize_with_edge_tts(), VoiceProfile, Verify P1-1 (normalize_for_tts #1005 + 188.1 EGP & normalize_stt_transcript)… (+3 more)
+Cohesion: 0.29
+Nodes (7): _has_valid_openai_key(), prepare_text_for_speech(), Return MP3 audio bytes for ``text`` and the voice profile used., Normalize raw LLM text into natural spoken Egyptian colloquial Arabic., synthesize_speech(), main(), Standalone Modern Standard Arabic (الفصحى) Voice & Fast-Path Verification…
 
 ### Community 5 - "LocalPOSConnector"
 Cohesion: 0.09
 Nodes (22): ABC, CanonicalOrder, ConnectionStatus, IPOSConnector, POSOrderResponse, POSOrderStatus, IPOSConnector: Abstract base class defining the canonical POS interface. All…, Canonical POS interface. Implementations must map external APIs to this… (+14 more)
 
 ### Community 6 - "AIOrchestrator"
-Cohesion: 0.16
-Nodes (9): AIOrchestrator, Orchestrates conversations, tool calling, and order state., Strip conversational/delivery wrappers and reject non-location phrases or food…, Return 'complete' for street/landmark/number addresses, or 'partial' for vague…, Deterministic tool-calling fallback in Modern Standard Arabic., Execute an AI tool call against backend services., Resolve item name in English or Arabic to an actual menu item using fast in-…, Record pickup vs. delivery choice and delivery address on state and Order. (+1 more)
+Cohesion: 0.15
+Nodes (9): AIOrchestrator, Orchestrates conversations, tool calling, and order state., Strip conversational/delivery wrappers and reject non-location phrases or food…, Return 'complete' for street/landmark/number addresses, or 'partial' for vague…, Execute an AI tool call against backend services., Resolve item name in English or Arabic to an actual menu item using fast in-…, Record pickup vs. delivery choice and delivery address on state and Order., Resolve a 0-based cart item index (ordered by created_at) via item_name or… (+1 more)
 
 ### Community 7 - "arabic_speech_normalizer.py"
 Cohesion: 0.18
@@ -155,24 +157,24 @@ Cohesion: 0.06
 Nodes (33): dependencies, lucide-react, next, react, react-dom, recharts, devDependencies, autoprefixer (+25 more)
 
 ### Community 9 - "orders.py"
-Cohesion: 0.08
-Nodes (48): add_item(), cancel_order(), confirm_order(), create_order(), get_kds_snapshot(), get_order(), _handle_kds_ws(), kds_websocket_alias() (+40 more)
+Cohesion: 0.14
+Nodes (33): add_item(), cancel_order(), confirm_order(), create_order(), get_kds_snapshot(), get_order(), list_orders(), AsyncSession (+25 more)
 
 ### Community 10 - "compilerOptions"
 Cohesion: 0.11
 Nodes (17): compilerOptions, allowJs, esModuleInterop, incremental, isolatedModules, jsx, lib, module (+9 more)
 
-### Community 11 - "voice.py"
-Cohesion: 0.10
-Nodes (34): CallerLookupRequest, _evaluate_openai_readiness(), get_ai_status(), get_call_transcript(), list_calls(), lookup_caller(), _normalize_stt_text(), AsyncSession (+26 more)
+### Community 11 - "security.py"
+Cohesion: 0.14
+Nodes (18): _check_memory_rate_limit(), enforce_rate_limit(), get_client_ip(), get_current_user(), _is_trusted_proxy(), _normalize_role_name(), AsyncSession, Request (+10 more)
 
 ### Community 12 - "create_sms_payment_link.py"
 Cohesion: 0.29
 Nodes (9): format_sms_message(), generate_mock_stripe_session(), main(), Any, Simulate Stripe checkout.Session.create response., Simulator for generating SMS checkout links and testing Stripe webhook…, Format SMS text message sent to the caller., Generate mock checkout.session.completed event. (+1 more)
 
 ### Community 13 - "._ensure_menu_cache"
-Cohesion: 0.14
-Nodes (7): Extract canonical size cue ('كبير', 'وسط', 'صغير', 'دبل', 'سنجل') from an…, Fallback deterministic multi-item extractor across customer turns (and…, Ensure active restaurant menu tree, flat items, and RAG index are cached in…, Normalize colloquial/English sizes (e.g. 'single', 'double', 'large') to…, Keep a natural Arabic spoken name by stripping English parentheticals and slash…, Classify a menu item into mains, sides, drinks, or desserts (category-first,…, Generate a concise, menu-grounded upsell question based on what is missing from…
+Cohesion: 0.18
+Nodes (7): Normalize Arabic food text, unifying 'لحمه'/'لحمة' -> 'لحم' for Shawarma/meat…, Extract canonical size cue ('كبير', 'وسط', 'صغير', 'دبل', 'سنجل') from an…, Return True if any user message in conversation history mentions a dish or food…, Fallback deterministic multi-item extractor across customer turns (and…, Deterministic Guardrail 1: Refuse off-topic or prompt-injection requests before…, Deterministic Guardrail 2: Detect incomplete/cut-off speech or multi-item menu…, Ensure active restaurant menu tree, flat items, and RAG index are cached in…
 
 ### Community 14 - "parse_menu_text_heuristically"
 Cohesion: 0.40
@@ -186,13 +188,13 @@ Nodes (5): generate_mock_twiml(), Generate expected TwiML response for Twilio Vo
 Cohesion: 0.50
 Nodes (4): Calculate pipeline stage metrics., Benchmark voice response latency and evaluation simulator for VoiceDine. Usage:…, run_benchmark(), simulate_turn_latency()
 
-### Community 17 - ".stream_message"
+### Community 17 - ".process_message"
 Cohesion: 0.13
-Nodes (15): Process a customer message and return the AI response., Streaming version of process_message with real-time clause chunking and tool…, Persist extracted pickup/delivery mode and address verification flags to state…, Return True if the assistant text claims the order was already confirmed/sent…, Return True if any user message in conversation history mentions a dish or food…, Auto-recover unregistered order items when DB cart has 0 items but LLM claimed…, Enforce server-side order confirmation if caller requested or LLM claimed…, Log a conversation turn to the database using in-memory state/turn_index. (+7 more)
+Nodes (15): Process a customer message and return the AI response., Streaming version of process_message with real-time clause chunking and tool…, Persist extracted pickup/delivery mode and address verification flags to state…, Return True if the assistant text claims the order was already confirmed/sent…, Auto-recover unregistered order items when DB cart has 0 items but LLM claimed…, Enforce server-side order confirmation if caller requested or LLM claimed…, If cart already has >= 1 item and caller sent a pure follow-up customization…, Keep tool history payloads compact so subsequent turns don't bloat prompt… (+7 more)
 
-### Community 19 - "User"
-Cohesion: 0.27
-Nodes (20): create_location(), create_restaurant(), get_ai_config(), get_restaurant(), list_locations(), list_restaurants(), list_venues(), onboard_restaurant() (+12 more)
+### Community 19 - "restaurants.py"
+Cohesion: 0.12
+Nodes (36): create_location(), create_restaurant(), get_ai_config(), get_restaurant(), list_locations(), list_restaurants(), list_venues(), onboard_restaurant() (+28 more)
 
 ### Community 21 - "VoiceDine AI — Requirements Gathering & Specification Document"
 Cohesion: 0.11
@@ -202,21 +204,21 @@ Nodes (17): 1. Identify Stakeholders, 2. Plan the Approach, 3. Conduct Elicitati
 Cohesion: 0.40
 Nodes (4): Request, HTTP middleware to: 1. Measure total request execution time and inject…, SecurityAndTimingMiddleware, BaseHTTPMiddleware
 
-### Community 28 - "text_to_speech"
-Cohesion: 0.25
-Nodes (8): Request, Synthesize an agent reply with the Egyptian Arabic customer-service neural…, text_to_speech(), Base error for speech synthesis., The neural voice service failed or returned no audio., TTSError, TTSUpstreamError, Exception
+### Community 28 - "VoiceProfile"
+Cohesion: 0.22
+Nodes (8): _get_tts_http_session(), Return a reusable module-level aiohttp.ClientSession for low-latency TTS HTTP…, Synthesize natural Arabic MP3 audio via OpenAI Neural TTS (tts-1) as cloud…, Synthesize via ElevenLabs API reusing a persistent module-level HTTP session., _synthesize_with_elevenlabs(), _synthesize_with_openai_tts(), VoiceProfile, ClientSession
 
-### Community 31 - "lifespan"
-Cohesion: 0.40
-Nodes (5): close_redis(), lifespan(), _prewarm_startup_tts_fillers(), Pre-synthesize static conversational filler phrases in the background without…, Startup and shutdown lifecycle hooks.
+### Community 31 - "database.py"
+Cohesion: 0.17
+Nodes (10): get_db(), AsyncSession, Async SQLAlchemy database engine and session management., FastAPI dependency for database sessions., set_sqlite_pragma(), str, Tenant, User, and Role ORM models for multi-tenant SaaS isolation., SubscriptionTier (+2 more)
 
 ### Community 32 - "What You Must Do When Invoked"
 Cohesion: 0.07
 Nodes (26): For /graphify add and --watch, For /graphify query, For the commit hook and native CLAUDE.md integration, For --update and --cluster-only, /graphify, Honesty Rules, Interpreter guard for subcommands, Part A - Structural extraction for code files (+18 more)
 
 ### Community 33 - "OrderEngine"
-Cohesion: 0.05
-Nodes (54): AsyncSession, UUID, publish_kds_event(), Publish a real-time event to the restaurant's KDS channel (kds:{restaurant_id})., Serialize an SQLAlchemy Order model into a clean KDS ticket payload., serialize_order_for_kds(), Escalation, EscalationPriority (+46 more)
+Cohesion: 0.19
+Nodes (12): Order, OrderEngine, UUID, Remove an item from the order by its index (0-based)., Calculate and return the order total breakdown including delivery_fee and…, Move from CONFIRMED → SENT_TO_POS (called after POS connector accepts)., POS acknowledged the order — persist immediately and broadcast to KDS., Generic status update with state machine enforcement. (+4 more)
 
 ### Community 34 - "escalations.py"
 Cohesion: 0.22
@@ -242,9 +244,9 @@ Nodes (8): 1. Canonical POS Interface (`IPOSConnector`), 2. Toast POS v2 Integra
 Cohesion: 0.22
 Nodes (8): 1. Architecture Overview, 2. Inbound Webhook Handling, 3. WebSocket Media Stream Protocol, 4. Live Staff Transfer (Human Handoff), 5. Testing & Verification, Messages Received from Twilio:, Messages Sent to Twilio:, Twilio Voice & Telephony Skill
 
-### Community 40 - "tts_service.py"
-Cohesion: 0.23
-Nodes (11): close_tts_http_session(), _coerce_prosody_sign(), Neural Text-to-Speech service (Microsoft Azure Neural voices via edge-tts &…, Cleanly close the shared module-level TTS HTTP session during app shutdown., Input text, voice, or prosody configuration is invalid., Choose voice + prosody for Modern Standard Arabic., resolve_voice_profile(), TTSValidationError (+3 more)
+### Community 40 - "resolve_voice_profile"
+Cohesion: 0.32
+Nodes (8): _coerce_prosody_sign(), Input text, voice, or prosody configuration is invalid., Choose voice + prosody for Modern Standard Arabic., resolve_voice_profile(), TTSValidationError, _validate_prosody(), _validate_voice(), Pattern
 
 ### Community 41 - "VoiceDine Commercial Restaurant Voice SaaS Rules"
 Cohesion: 0.25
@@ -334,77 +336,81 @@ Nodes (3): For git commit hook, For native CLAUDE.md integration, graphify refer
 Cohesion: 0.50
 Nodes (3): For --cluster-only, For --update (incremental re-extraction), graphify reference: incremental update and cluster-only
 
-### Community 69 - "._maybe_recover_followup_item_customization"
-Cohesion: 0.13
-Nodes (11): _coerce_positive_qty(), _extract_quantity_from_text(), Safely coerce tool quantity arguments (int, float, digit str, or Arabic word)…, Normalize Arabic food text, unifying 'لحمه'/'لحمة' -> 'لحم' for Shawarma/meat…, Resolve a spoken/requested modifier name against menu_item['modifier_groups']…, Normalize colloquial Arabic add-on/removal/reduction phrases into clean POS…, Deterministically extract spoken add-on, removal, or custom note clauses from…, If cart already has >= 1 item and caller sent a pure follow-up customization… (+3 more)
+### Community 69 - "._tool_modify_order_item"
+Cohesion: 0.12
+Nodes (11): _coerce_positive_qty(), _extract_quantity_from_text(), Safely coerce tool quantity arguments (int, float, digit str, or Arabic word)…, Resolve a spoken/requested modifier name against menu_item['modifier_groups']…, Normalize colloquial/English sizes (e.g. 'single', 'double', 'large') to…, Normalize colloquial Arabic add-on/removal/reduction phrases into clean POS…, Deterministically extract spoken add-on, removal, or custom note clauses from…, Extract ('add'|'remove'|'reduce'|'note', normalized_core_topic) for conflict… (+3 more)
 
-### Community 70 - "normalize_arabic_text"
+### Community 70 - "._process_fallback_turn"
 Cohesion: 0.13
-Nodes (12): Detect pickup/delivery choice, clean delivery address, and return (type, addr,…, Detect pickup vs. delivery choice and extract delivery address from caller…, Alias for pickup/delivery fulfillment extraction., Return True only when caller explicitly commands final order submission in this…, Return True if the caller explicitly asked to confirm/submit the order., Return True if the caller also asked a menu/price/policy question or requested…, Return True when the caller declines an upsell / extra item prompt., Return True if the caller affirms a read-back delivery address. (+4 more)
+Nodes (9): Detect pickup/delivery choice, clean delivery address, and return (type, addr,…, Detect pickup vs. delivery choice and extract delivery address from caller…, Alias for pickup/delivery fulfillment extraction., Return True if the caller explicitly asked to confirm/submit the order., Deterministic tool-calling fallback in Modern Standard Arabic., Return True if the caller also asked a menu/price/policy question or requested…, Return True when the caller declines an upsell / extra item prompt., Return True if the caller affirms a read-back delivery address. (+1 more)
 
 ### Community 71 - "MenuRAGEngine"
-Cohesion: 0.11
-Nodes (19): _encode_dense_vector(), MenuRAGDocument, MenuRAGEngine, UUID, Multi-Tenant Hybrid Menu RAG Engine for VoiceDine. Combines: 1. Dense…, Encode weighted text fields into an L2-normalized float32 vector (subword…, In-memory hybrid Vector + BM25 + Fuzzy index for a single restaurant's menu., Return [(doc_idx, hybrid_score, vec_score, bm25_score)] sorted descending. (+11 more)
+Cohesion: 0.10
+Nodes (20): _encode_dense_vector(), MenuRAGDocument, MenuRAGEngine, UUID, Multi-Tenant Hybrid Menu RAG Engine for VoiceDine. Combines: 1. Dense…, Encode weighted text fields into an L2-normalized float32 vector (subword…, In-memory hybrid Vector + BM25 + Fuzzy index for a single restaurant's menu., Return [(doc_idx, hybrid_score, vec_score, bm25_score)] sorted descending. (+12 more)
 
 ### Community 72 - "auth.py"
 Cohesion: 0.17
 Nodes (20): create_demo_session(), DemoSessionRequest, DemoSessionResponse, get_me(), login(), AsyncSession, BaseModel, get (+12 more)
 
-### Community 73 - "prewarm_tts_phrases"
-Cohesion: 0.50
-Nodes (4): prewarm_tts_phrases(), Pre-synthesize a list of phrases into the LRU audio cache., Pre-synthesize common conversational fillers into the LRU audio cache on…, warmup_filler_cache()
+### Community 73 - "tts_service.py"
+Cohesion: 0.16
+Nodes (13): close_tts_http_session(), _is_edge_tts_circuit_open(), prewarm_tts_phrases(), Neural Text-to-Speech service (Microsoft Azure Neural voices via edge-tts &…, Reset the Edge-TTS circuit breaker and per-voice cooldowns., Cleanly close the shared module-level TTS HTTP session during app shutdown., Synthesize via Edge TTS (Azure Neural voices) with fast per-voice timeout and…, Pre-synthesize a list of phrases into the LRU audio cache. (+5 more)
 
-### Community 74 - "schemas/restaurant.py"
-Cohesion: 0.17
-Nodes (17): AIConfigResponse, AIConfigUpdate, LocationCreate, LocationResponse, LocationUpdate, LoginRequest, OnboardCategory, OnboardMenuItem (+9 more)
+### Community 74 - "User"
+Cohesion: 0.30
+Nodes (17): create_category(), create_menu(), create_menu_item(), get_full_menu(), AsyncSession, get, patch, post (+9 more)
 
-### Community 75 - "layout.tsx"
-Cohesion: 0.40
-Nodes (3): metadata, VenueProvider(), next
+### Community 75 - "analytics.py"
+Cohesion: 0.22
+Nodes (10): API Router: aggregates all v1 route modules., get_dashboard_kpis(), get_orders_by_status(), AsyncSession, get, UUID, Analytics API: KPIs, charts, and operational metrics for the dashboard., Get order count grouped by status. (+2 more)
 
 ### Community 76 - "._augment_messages_with_rag"
 Cohesion: 0.20
 Nodes (5): Load Order with populate_existing=True so Order.items/modifiers stay fresh when…, Retrieve relevant menu items + `ai_notes` via Hybrid RAG for the latest caller…, Keep system message + most recent non-orphaned conversation turns to stay well…, Build OpenAI/Groq chat.completions.create kwargs with RAG-augmented messages…, Augment turn with Hybrid Menu RAG context and invoke active LLM with instant…
 
 ### Community 77 - "calls/page.tsx"
-Cohesion: 0.11
-Nodes (25): CallsPage(), dateTime(), duration(), isInternalToolPayload(), TranscriptTurn, View, MenuItem, useDebounce() (+17 more)
+Cohesion: 0.09
+Nodes (25): CallsPage(), dateTime(), duration(), isInternalToolPayload(), TranscriptTurn, View, ibmPlexArabic, inter (+17 more)
 
-### Community 79 - "security.py"
-Cohesion: 0.13
-Nodes (20): _check_memory_rate_limit(), enforce_rate_limit(), get_client_ip(), get_current_user(), _is_trusted_proxy(), _normalize_role_name(), AsyncSession, Request (+12 more)
+### Community 78 - "cancellation_engine.py"
+Cohesion: 0.10
+Nodes (15): AsyncSession, UUID, AuditService, AsyncSession, UUID, Audit Service: immutable event logging for all tenant actions., Create an immutable audit log entry., CancellationEngine (+7 more)
+
+### Community 79 - "publish_kds_event"
+Cohesion: 0.28
+Nodes (7): publish_kds_event(), UUID, Redis Pub/Sub Event Broadcaster for Kitchen Display System (KDS). Enables real-…, Publish a real-time event to the restaurant's KDS channel (kds:{restaurant_id})., Async generator yielding parsed events from kds:{restaurant_id} channel., subscribe_kds_events(), Update order fulfillment type (pickup/delivery) and delivery address on the…
 
 ### Community 80 - "_LRUAudioCache"
 Cohesion: 0.28
 Nodes (3): _LRUAudioCache, True OrderedDict-backed LRU cache so repeated phrases (greetings, fillers,…, OrderedDict
 
-### Community 81 - "prompt_builder.py"
-Cohesion: 0.20
-Nodes (11): build_menu_overview(), build_menu_summary(), build_system_prompt(), _modifier_signature(), Prompt Builder: Constructs the AI system prompt with live restaurant context.…, Return a canonical signature for an item's modifier groups to enable…, Sanitize greeting string to ensure truthful AI identity and clear MSA phrasing., Convert menu data into a deduplicated, token-minimal summary for fast LLM calls. (+3 more)
+### Community 81 - ".initialize"
+Cohesion: 0.14
+Nodes (13): Lookup caller history from DB (scoped to tenant & restaurant) or fallback CRM…, Initialize the conversation and return the personalized greeting., build_menu_overview(), build_menu_summary(), build_system_prompt(), _modifier_signature(), Prompt Builder: Constructs the AI system prompt with live restaurant context.…, Return a canonical signature for an item's modifier groups to enable… (+5 more)
 
-### Community 82 - ".initialize"
-Cohesion: 0.29
-Nodes (3): Lookup caller history from DB (scoped to tenant & restaurant) or fallback CRM…, Initialize the conversation and return the personalized greeting., set_conversation_state()
+### Community 82 - "_handle_kds_ws"
+Cohesion: 0.39
+Nodes (8): _handle_kds_ws(), kds_websocket_alias(), kds_websocket_standard(), WebSocket, Validate demo session or authenticated user JWT against restaurant_id. If…, Real-time Kitchen Display System (KDS) WebSocket endpoint mounted at…, Alias for KDS WebSocket matching /orders/kds/ws path., _validate_kds_ws_auth()
 
-### Community 83 - "_synthesize_with_elevenlabs"
-Cohesion: 0.40
-Nodes (5): _get_tts_http_session(), Return a reusable module-level aiohttp.ClientSession for low-latency TTS HTTP…, Synthesize via ElevenLabs API reusing a persistent module-level HTTP session., _synthesize_with_elevenlabs(), ClientSession
+### Community 83 - "._generate_order_number"
+Cohesion: 0.50
+Nodes (3): generate_order_number(), Generate a 4-digit human-friendly order number., Generate a collision-proof order number using a daily Redis atomic counter…
 
-### Community 85 - "health_check"
-Cohesion: 0.67
-Nodes (3): health_check(), get, root()
-
-### Community 86 - "analytics.py"
+### Community 84 - "schemas/menu.py"
 Cohesion: 0.17
-Nodes (13): API Router: aggregates all v1 route modules., get_dashboard_kpis(), get_orders_by_status(), AsyncSession, get, UUID, Analytics API: KPIs, charts, and operational metrics for the dashboard., Get order count grouped by status. (+5 more)
+Nodes (17): Common Pydantic types, validators, and sanitization schemas for VoiceDine., Sanitize input string by removing dangerous HTML/JS tags, scripts, and event…, sanitize_html(), MenuCategoryCreate, MenuCategoryResponse, MenuCreate, MenuItemCreate, MenuItemResponse (+9 more)
+
+### Community 85 - "_get_edge_tts_semaphore"
+Cohesion: 0.67
+Nodes (3): _get_edge_tts_semaphore(), Limit concurrent Bing Edge-TTS sockets so parallel clauses never trigger…, Semaphore
 
 ### Community 90 - "orders/page.tsx"
-Cohesion: 0.19
-Nodes (10): KdsNotification, KitchenDisplaySystemPage(), mergeOrderItemModifiersAndNotes(), OrderItem, OrderRecord, StationFilter, ThermalTicketModal(), TicketCard() (+2 more)
+Cohesion: 0.14
+Nodes (17): KdsNotification, KitchenDisplaySystemPage(), mergeOrderItemModifiersAndNotes(), OrderItem, OrderRecord, StationFilter, ThermalTicketModal(), TicketCard() (+9 more)
 
-### Community 96 - "MenuService"
-Cohesion: 0.06
-Nodes (50): Invalidate cached RAG index when menu items, notes, or 86'd statuses change., create_category(), create_menu(), create_menu_item(), get_full_menu(), AsyncSession, get, patch (+42 more)
+### Community 92 - "text_to_speech"
+Cohesion: 0.25
+Nodes (8): Request, Synthesize an agent reply with the Egyptian Arabic customer-service neural…, text_to_speech(), Base error for speech synthesis., The neural voice service failed or returned no audio., TTSError, TTSUpstreamError, Exception
 
 ### Community 100 - "Settings"
 Cohesion: 0.15
@@ -414,33 +420,33 @@ Nodes (10): Config, field_validator, Validate critical security settings in demo
 Cohesion: 0.18
 Nodes (10): Architecture, Code Layout, Demo Session & Owner Auth ↔ Voice & KDS WebSockets, Feature Inventory, Hybrid Menu RAG & `ai_notes` ↔ Orchestrator & `/menu` UI, Interface Contracts, Milestones, OrderEngine ↔ Fulfillment, Delivery Fee & KDS State Persistence (+2 more)
 
-### Community 112 - "models/__init__.py"
-Cohesion: 0.11
-Nodes (37): Base, GUID, Portable UUID column type that works on both PostgreSQL and SQLite., Platform-independent UUID type. Uses PostgreSQL's native UUID type when…, AuditLog, AuditLog model for immutable event tracking across all tenant actions., Central models export ensuring all ORM relationships are registered., Menu (+29 more)
+### Community 112 - "MenuService"
+Cohesion: 0.05
+Nodes (66): Base, init_db(), Create all tables on startup and ensure new columns and indexes exist on legacy…, cache_menu(), check_rate_limit(), close_redis(), get_cached_menu(), get_redis() (+58 more)
 
 ### Community 150 - "live-calls/page.tsx"
 Cohesion: 0.25
 Nodes (13): arrayBufferToBase64(), createEmptyOrderDraft(), DraftItem, formatPaymentMethod(), isSelfEcho(), LivePhoneCallingPage(), mapOrderPayloadToDraft(), mergeItemModifiersAndNotes() (+5 more)
 
 ## Knowledge Gaps
-- **192 isolated node(s):** `Config`, `nextConfig`, `name`, `version`, `private` (+187 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 560 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **12 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **195 isolated node(s):** `Config`, `nextConfig`, `name`, `version`, `private` (+190 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 572 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `AIOrchestrator` connect `AIOrchestrator` to `orchestrator.py`, `._merge_display_modifiers`, `OrderEngine`, `test_audit_remediation.py`, `MenuService`, `._maybe_recover_followup_item_customization`, `normalize_arabic_text`, `MenuRAGEngine`, `LocalPOSConnector`, `voice.py`, `._augment_messages_with_rag`, `._ensure_menu_cache`, `models/__init__.py`, `.stream_message`, `.initialize`, `._addon_polarity_and_topic`?**
-  _High betweenness centrality (0.127) - this node is a cross-community bridge._
-- **Why does `OrderEngine` connect `OrderEngine` to `orchestrator.py`, `test_audit_remediation.py`, `AIOrchestrator`, `orders.py`, `models/__init__.py`?**
-  _High betweenness centrality (0.041) - this node is a cross-community bridge._
-- **Why does `MenuService` connect `MenuService` to `orchestrator.py`, `OrderEngine`, `test_audit_remediation.py`, `AIOrchestrator`, `MenuRAGEngine`, `models/__init__.py`?**
-  _High betweenness centrality (0.032) - this node is a cross-community bridge._
+- **Why does `AIOrchestrator` connect `AIOrchestrator` to `order_engine.py`, `normalize_arabic_text`, `OrderEngine`, `test_audit_remediation.py`, `._tool_modify_order_item`, `._process_fallback_turn`, `MenuRAGEngine`, `LocalPOSConnector`, `._augment_messages_with_rag`, `._ensure_menu_cache`, `cancellation_engine.py`, `MenuService`, `.process_message`, `.initialize`?**
+  _High betweenness centrality (0.119) - this node is a cross-community bridge._
+- **Why does `OrderEngine` connect `OrderEngine` to `order_engine.py`, `test_audit_remediation.py`, `AIOrchestrator`, `orders.py`, `cancellation_engine.py`, `publish_kds_event`, `MenuService`, `_handle_kds_ws`, `._generate_order_number`?**
+  _High betweenness centrality (0.044) - this node is a cross-community bridge._
+- **Why does `Restaurant` connect `test_audit_remediation.py` to `order_engine.py`, `OrderEngine`, `AIOrchestrator`, `auth.py`, `orders.py`, `security.py`, `MenuService`, `_handle_kds_ws`, `restaurants.py`?**
+  _High betweenness centrality (0.036) - this node is a cross-community bridge._
 - **Are the 17 inferred relationships involving `AIOrchestrator` (e.g. with `MenuRAGEngine` and `CanonicalOrder`) actually correct?**
   _`AIOrchestrator` has 17 INFERRED edges - model-reasoned connections that need verification._
 - **Are the 40 inferred relationships involving `User` (e.g. with `get_dashboard_kpis()` and `get_orders_by_status()`) actually correct?**
   _`User` has 40 INFERRED edges - model-reasoned connections that need verification._
 - **Are the 22 inferred relationships involving `OrderEngine` (e.g. with `AIOrchestrator` and `add_item()`) actually correct?**
   _`OrderEngine` has 22 INFERRED edges - model-reasoned connections that need verification._
-- **Are the 30 inferred relationships involving `Restaurant` (e.g. with `AIOrchestrator` and `create_demo_session()`) actually correct?**
-  _`Restaurant` has 30 INFERRED edges - model-reasoned connections that need verification._
+- **Are the 32 inferred relationships involving `Restaurant` (e.g. with `AIOrchestrator` and `create_demo_session()`) actually correct?**
+  _`Restaurant` has 32 INFERRED edges - model-reasoned connections that need verification._

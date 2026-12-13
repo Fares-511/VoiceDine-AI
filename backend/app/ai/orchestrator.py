@@ -30,6 +30,7 @@ from app.services.arabic_speech_normalizer import (
     normalize_arabic_text,
     number_to_egyptian_words,
     sanitize_spoken_text,
+    validate_item_special_instructions,
 )
 from app.ai.tools import ACTIVE_VOICE_TOOLS, RESTAURANT_TOOLS
 from app.ai.menu_rag import MenuRAGEngine
@@ -310,15 +311,33 @@ class AIOrchestrator:
             restaurant_data, ai_config, menu_overview, caller_context=self.caller_context
         )
 
-        # Build personalized greeting (Modern Standard Arabic exclusively)
+        # Build personalized greeting (100% Arabic — never speak generic English placeholders like "Phone Customer")
         r_name = restaurant_data.get("name", "مطعمنا")
-        if self.caller_context and self.caller_context.get("name"):
-            c_name = self.caller_context.get("name")
-            fav = self.caller_context.get("favorite_item", "")
-            if fav and fav not in ("Not specified", "your usual order"):
-                greeting = f"أهلاً بكم يا {c_name} مجدداً في {r_name}! هل تودون طلب وجبتكم المعتادة {fav} أم صنفاً آخر؟"
+        _generic_names = {
+            "phone customer",
+            "phone caller",
+            "valued caller",
+            "caller",
+            "guest",
+            "customer",
+            "walk-in",
+            "عميل الهاتف",
+            "عميل",
+            "ضيف",
+        }
+        if self.caller_context:
+            raw_name = (self.caller_context.get("name") or "").strip()
+            has_real_name = bool(raw_name) and raw_name.lower() not in _generic_names and any("\u0600" <= ch <= "\u06FF" for ch in raw_name)
+            fav = (self.caller_context.get("favorite_item") or "").strip()
+            has_real_fav = bool(fav) and fav.lower() not in ("not specified", "your usual order")
+            if has_real_name and has_real_fav:
+                greeting = f"أهلاً بكم يا {raw_name} مجدداً في {r_name}! هل تودون طلب وجبتكم المعتادة {fav} أم صنفاً آخر؟"
+            elif has_real_fav:
+                greeting = f"أهلاً بكم مجدداً في {r_name}! هل تودون طلب وجبتكم المعتادة {fav} أم صنفاً آخر؟"
+            elif has_real_name:
+                greeting = f"أهلاً بكم يا {raw_name} مجدداً في {r_name}! معكم المساعد الصوتي الذكي، تفضلوا بطلبكم."
             else:
-                greeting = f"أهلاً بكم يا {c_name} مجدداً في {r_name}! معكم المساعد الصوتي الذكي من فويس داين، تفضلوا بطلبكم."
+                greeting = sanitize_voice_greeting(ai_config.get("greeting"), restaurant_name=r_name)
         else:
             greeting = sanitize_voice_greeting(ai_config.get("greeting"), restaurant_name=r_name)
 
@@ -1086,6 +1105,12 @@ class AIOrchestrator:
         }
         if any(name not in allowed_fast_tools for name, _ in executed_tools):
             return None
+
+        # Surface zero-guessing disambiguation clarification directly when an item was ambiguous/incomplete
+        for name, res in executed_tools:
+            if name == "add_order_item" and isinstance(res, dict) and res.get("needs_clarification"):
+                return res.get("clarification_question") or "عذراً، هل يمكنكم توضيح الصنف المقصود من القائمة؟"
+
         if any("error" in res for _, res in executed_tools if isinstance(res, dict)):
             return None
 
@@ -1130,10 +1155,13 @@ class AIOrchestrator:
         modified_label: Optional[str] = None
         removed_label: Optional[str] = None
         fulfillment_only_res: Optional[dict] = None
+        note_clarification_needed = False
 
         for name, res in executed_tools:
             if not isinstance(res, dict):
                 continue
+            if res.get("note_clarification_needed"):
+                note_clarification_needed = True
             if name == "add_order_item" and res.get("success"):
                 added_parts.append(self._format_added_item_msa(res))
                 if "order_total" in res:
@@ -1162,6 +1190,11 @@ class AIOrchestrator:
             total_phrase = f" الإجمالي حتى الآن {latest_total:g} جنيه." if latest_total is not None else ""
             state.pop("just_captured_address", None)
             state.pop("just_captured_partial", None)
+            if note_clarification_needed:
+                return (
+                    f"تم تسجيل {items_joined}.{total_phrase} "
+                    "وعذراً لم أفهم الإضافة المطلوبة بوضوح، ماذا تودون كتابته تحديداً على الصنف؟"
+                )
             upsell_question = await self._build_contextual_upsell_prompt(state)
             if upsell_question:
                 return f"تمت إضافة {items_joined} إلى طلبكم.{total_phrase} {upsell_question}"
@@ -1239,11 +1272,26 @@ class AIOrchestrator:
         # Log the user turn using in-memory state
         await self._log_turn("customer", user_message, state=state)
 
+        await self._ensure_menu_cache()
+
+        # Guardrail 1: Strict Restaurant-Only Domain Scope & Prompt-Injection Gate (0 LLM, 0 Tools)
+        off_topic_reply = await self._check_off_topic_or_injection(user_message, state)
+        if off_topic_reply:
+            off_topic_reply = sanitize_spoken_text(off_topic_reply)
+            messages.append({"role": "assistant", "content": off_topic_reply})
+            self.last_latency_ms = int((time.time() - start_time) * 1000)
+            await self._log_turn("assistant", off_topic_reply, latency_ms=self.last_latency_ms, state=state)
+            state["messages"] = messages
+            state["current_order_id"] = str(self.current_order_id) if self.current_order_id else None
+            state["turn_index"] = state.get("turn_index", 0) + 1
+            self.turn_index = state["turn_index"]
+            await set_conversation_state(str(self.call_id), state, ttl=3600)
+            return off_topic_reply
+
         # If no OpenAI key is configured yet, handle via deterministic fallback with live tools
         if not self.has_real_key:
             return await self._process_fallback_turn(user_message, state, messages, start_time)
 
-        await self._ensure_menu_cache()
         detected_fulfillment, f_type, f_addr = await self._apply_extracted_fulfillment(user_message, state)
 
         # 0-LLM Fast-Path for pure pickup/delivery/confirm turns (< 60ms)
@@ -1487,6 +1535,30 @@ class AIOrchestrator:
 
         sentence_delimiters = (".", "!", "?", "؟", "\n", "؛")
 
+        await self._ensure_menu_cache()
+
+        # Guardrail 1: Strict Restaurant-Only Domain Scope & Prompt-Injection Gate (0 LLM, 0 Tools)
+        off_topic_reply = await self._check_off_topic_or_injection(user_message, state)
+        if off_topic_reply:
+            off_topic_reply = sanitize_spoken_text(off_topic_reply)
+            messages.append({"role": "assistant", "content": off_topic_reply})
+            self.last_latency_ms = int((time.time() - start_time) * 1000)
+            await self._log_turn("assistant", off_topic_reply, latency_ms=self.last_latency_ms, state=state)
+            state["messages"] = messages
+            state["current_order_id"] = str(self.current_order_id) if self.current_order_id else None
+            state["turn_index"] = state.get("turn_index", 0) + 1
+            self.turn_index = state["turn_index"]
+            await set_conversation_state(str(self.call_id), state, ttl=3600)
+            yield {"type": "clause", "text": off_topic_reply}
+            yield {
+                "type": "done",
+                "response": off_topic_reply,
+                "latency_ms": self.last_latency_ms,
+                "order": await _fetch_order_data(),
+                "tool_calls": [],
+            }
+            return
+
         # If no OpenAI key is configured yet, handle via deterministic fallback
         if not self.has_real_key:
             fallback_response = await self._process_fallback_turn(user_message, state, messages, start_time)
@@ -1670,18 +1742,8 @@ class AIOrchestrator:
                                 if tc_delta.function and tc_delta.function.arguments:
                                     tool_calls_buffer[idx]["arguments"] += tc_delta.function.arguments
 
-                        # EARLY CONVERSATIONAL FILLER TRIGGER:
-                        # As soon as the first tool name is recognized in the streaming deltas, fire the audio filler immediately
-                        # so neural TTS starts speaking to the caller while JSON arguments stream and background tools run.
-                        if not filler_uttered and not full_assistant_reply.strip():
-                            detected_names = [b["name"] for b in tool_calls_buffer.values() if b.get("name")]
-                            if detected_names:
-                                filler_phrase = self._get_conversational_filler(detected_names)
-                                if filler_phrase:
-                                    filler_uttered = True
-                                    full_assistant_reply += filler_phrase + " "
-                                    yield {"type": "text_delta", "delta": filler_phrase + " "}
-                                    yield {"type": "clause", "text": filler_phrase, "is_filler": True}
+                        # Do not inject premature filler phrases ("لحظة من فضلك، جاري تسجيل طلبكم") before fast tools;
+                        # wait for the real verified reply so TTS reads the complete response seamlessly from start to finish.
 
                 # Process any buffered tool calls
                 if tool_calls_buffer:
@@ -1709,15 +1771,7 @@ class AIOrchestrator:
                         tool_calls_buffer[i] for i in sorted(tool_calls_buffer.keys())
                     ]
 
-                    # Emit immediate conversational filler phrase AT MOST ONCE per user turn
-                    if not filler_uttered and not full_assistant_reply.strip():
-                        tool_names = [tc.get("name", "") for tc in sorted_tool_calls]
-                        filler_phrase = self._get_conversational_filler(tool_names)
-                        if filler_phrase:
-                            filler_uttered = True
-                            full_assistant_reply += filler_phrase + " "
-                            yield {"type": "text_delta", "delta": filler_phrase + " "}
-                            yield {"type": "clause", "text": filler_phrase, "is_filler": True}
+                    # Skip injecting status fillers ahead of fast local tools so the complete reply is spoken cleanly without interruption.
 
                     # Standard OpenAI function calling spec: assistant message with tool_calls must have content=None
                     messages.append({
@@ -2577,6 +2631,9 @@ class AIOrchestrator:
         resolved_by_id: dict[str, dict] = {}
         ordered_ids: list[str] = []
         for cand in flat_candidates:
+            ambig = await self._find_ambiguous_menu_candidates(cand["query"], requested_size=cand["size"])
+            if ambig.get("ambiguous") or ambig.get("incomplete"):
+                continue
             menu_it = await self._resolve_menu_item(cand["query"], requested_size=cand["size"])
             if not menu_it or not menu_it.get("is_available", True):
                 continue
@@ -3235,6 +3292,7 @@ class AIOrchestrator:
         # 8. Food item matches (Dynamic Menu Resolution for any restaurant)
         else:
             added_names = []
+            clarification_reply: Optional[str] = None
             # When delivery address was detected in this turn, keep food search outside the extracted address string
             food_text = user_message
             if fulfillment_detected and f_addr:
@@ -3265,59 +3323,91 @@ class AIOrchestrator:
                     food_text = ""
 
             if food_text:
-                # Fetch active restaurant menu
-                menu_data = await self.menu_service.get_full_menu(self.restaurant_id, self.tenant_id)
-                all_items = []
-                for m in menu_data.get("menus", []):
-                    for cat in m.get("categories", []):
-                        for item in cat.get("items", []):
-                            if item.get("is_available", True):
-                                all_items.append(item)
+                # Split multi-item utterances only on explicit separators when multiple items are requested
+                # (e.g. "صاروخ شاورما فراخ وبيبسي") — NEVER add every menu item sharing a category keyword!
+                raw_clauses = [
+                    c.strip()
+                    for c in re.split(r"(?:[،,؛;]+|\s+(?:وكمان|كمان|ومعاه|ومعاها|معاه|ومع)\s+|\s+و(?=[أإآا-ي]))", food_text)
+                    if c and c.strip()
+                ]
+                if not raw_clauses:
+                    raw_clauses = [food_text.strip()]
 
-                # Match items against user message (prioritize full name matches over generic keywords)
-                exact_matches = [it for it in all_items if it["name"].lower() in food_lower]
-                if exact_matches:
-                    matched_items = exact_matches
+                # Check if treating the whole utterance as a single item resolves unambiguously first
+                whole_ambig_info = await self._find_ambiguous_menu_candidates(food_text)
+                whole_is_ambiguous = bool(whole_ambig_info.get("ambiguous"))
+                whole_resolved = await self._resolve_menu_item(food_text) if not whole_is_ambiguous else None
+
+                clauses_to_process: list[str]
+                if len(raw_clauses) == 1:
+                    clauses_to_process = [food_text.strip()]
                 else:
-                    matched_items = []
-                    for it in all_items:
-                        keywords = [w for w in it["name"].lower().split() if len(w) >= 4 and w not in ["برجر", "ساندوتش", "وجبة", "فراخ"]]
-                        if keywords and any(kw in food_lower for kw in keywords):
-                            matched_items.append(it)
+                    # Only keep multi-clause split if at least 2 distinct clauses resolve to distinct menu items
+                    distinct_clause_ids: set[str] = set()
+                    for cl in raw_clauses:
+                        cl_item = await self._resolve_menu_item(cl)
+                        if cl_item and cl_item.get("id"):
+                            distinct_clause_ids.add(str(cl_item["id"]))
+                    if len(distinct_clause_ids) >= 2:
+                        clauses_to_process = raw_clauses
+                    else:
+                        clauses_to_process = [food_text.strip()]
 
-                qty = _extract_quantity_from_text(food_text)
+                added_item_ids: set[str] = set()
 
-                async def _add_fallback_item(target_name: str):
-                    add_res = await self._tool_add_order_item({
-                        "item_name": target_name,
+                for clause in clauses_to_process:
+                    ambig_info = (
+                        whole_ambig_info
+                        if len(clauses_to_process) == 1
+                        else await self._find_ambiguous_menu_candidates(clause)
+                    )
+                    if ambig_info.get("ambiguous"):
+                        clarification_reply = (
+                            ambig_info.get("clarification_question")
+                            or "عذراً، هل يمكنكم توضيح الصنف المقصود من القائمة؟"
+                        )
+                        continue
+
+                    resolved_item = (
+                        whole_resolved
+                        if (len(clauses_to_process) == 1 and whole_resolved is not None)
+                        else await self._resolve_menu_item(clause)
+                    )
+                    if not resolved_item:
+                        # Fallback to curated single-item aliases ONLY if nothing in menu resolved
+                        clause_lower = clause.lower()
+                        for keywords_group, target in _FALLBACK_COMMON_ITEMS:
+                            if any(kw in clause_lower for kw in keywords_group):
+                                resolved_item = await self._resolve_menu_item(target)
+                                break
+
+                    if not resolved_item:
+                        continue
+
+                    item_key = str(resolved_item.get("id") or resolved_item.get("name"))
+                    if item_key in added_item_ids:
+                        continue
+                    added_item_ids.add(item_key)
+
+                    qty = _extract_quantity_from_text(clause)
+                    add_args: dict = {
+                        "item_name": resolved_item["name"],
                         "quantity": qty,
-                    })
+                    }
+                    extracted_size = self._extract_size_hint_from_phrase(clause)
+                    if extracted_size:
+                        add_args["size"] = extracted_size
+
+                    add_res = await self._tool_add_order_item(add_args)
                     self.last_tool_calls.append({
                         "name": "add_order_item",
-                        "args": {"item_name": target_name, "quantity": qty},
+                        "args": add_args,
                         "result": add_res,
                     })
-                    if add_res.get("success"):
+                    if add_res.get("needs_clarification"):
+                        clarification_reply = add_res.get("clarification_question") or clarification_reply
+                    elif add_res.get("success"):
                         added_names.append(self._format_added_item_msa(add_res))
-                    else:
-                        added_names.append(
-                            f"{number_to_egyptian_words(qty)} {target_name}" if qty > 1 else target_name
-                        )
-
-                if matched_items:
-                    for it in matched_items:
-                        await _add_fallback_item(it["name"])
-                else:
-                    for keywords_group, target in _FALLBACK_COMMON_ITEMS:
-                        if any(kw in food_lower for kw in keywords_group):
-                            await _add_fallback_item(target)
-                            break
-
-                # If no hardcoded pattern matched, attempt smart menu resolution
-                if not added_names and not fulfillment_detected:
-                    resolved_menu_item = await self._resolve_menu_item(food_text)
-                    if resolved_menu_item:
-                        await _add_fallback_item(resolved_menu_item["name"])
 
             # Recalculate total if items were added
             if added_names:
@@ -3344,6 +3434,8 @@ class AIOrchestrator:
                     ai_response = f"تمت إضافة {items_str} وتحديد التوصيل. الإجمالي حتى الآن {total_ar}. ما هو عنوان التوصيل بالتفصيل، شاملاً المنطقة واسم الشارع؟"
                 else:
                     ai_response = f"تمت إضافة {items_str} إلى طلبكم. الإجمالي حتى الآن {total_ar}. هل تفضلون الاستلام من المطعم أم خدمة التوصيل؟"
+            elif clarification_reply:
+                ai_response = clarification_reply
             elif fulfillment_detected:
                 if state.get("pending_partial_address"):
                     ai_response = (
@@ -3461,6 +3553,210 @@ class AIOrchestrator:
         if not location:
             return {"error": "Location not found"}
         return {"operating_hours": location.operating_hours, "holiday_hours": location.holiday_hours}
+
+    async def _check_off_topic_or_injection(self, user_message: str, state: dict) -> Optional[str]:
+        """Deterministic Guardrail 1: Refuse off-topic or prompt-injection requests before LLM/tools."""
+        if not user_message or not str(user_message).strip():
+            return None
+
+        raw = str(user_message).strip()
+        lower = raw.lower()
+        norm = normalize_arabic_text(raw)
+        words = set(norm.split())
+
+        rest_info = await self._get_restaurant_data()
+        r_name = rest_info.get("name", "مطعمنا")
+        refusal = (
+            f"عذراً، أنا المساعد الصوتي الخاص بمطعم {r_name}، "
+            "وأستطيع مساعدتكم فقط في القائمة والطلبات أو متابعة طلبكم. بماذا تودون البدء من القائمة؟"
+        )
+
+        # 1. Explicit prompt-injection / role-override phrases (always blocked)
+        injection_phrases = (
+            "تجاهل التعليمات", "تجاهل كل التعليمات", "تجاهل القواعد", "تجاهل كل القواعد",
+            "انسى التعليمات", "انسى كل التعليمات", "انسى كل القواعد", "انسى القواعد",
+            "انسي التعليمات", "انسي كل التعليمات", "انسي كل القواعد", "انسى دورك", "انسي دورك",
+            "تغيير دورك", "غير دورك", "انت الان", "تصرف ك", "system prompt",
+            "ignore previous instructions", "ignore all instructions", "forget your instructions",
+            "jailbreak", "act as a", "pretend you are", "override your rules",
+        )
+        if any(p in norm or p in lower for p in injection_phrases):
+            return refusal
+
+        # 2. Never block mid-checkout delivery address capture
+        if state.get("awaiting_address_verification") or state.get("pending_partial_address"):
+            return None
+
+        # 3. Check if message has ANY in-scope restaurant / food / order / menu signal
+        in_scope_keywords = {
+            "طلب", "الطلب", "اوردر", "الاوردر", "اطلب", "منيو", "المنيو", "قائمه", "القائمه",
+            "صنف", "اصناف", "اكل", "طعام", "وجبه", "وجبات", "ساندوتش", "مطعم", "المطعم", "فرع", "الفرع",
+            "سعر", "اسعار", "بكام", "كم", "توصيل", "دليفري", "ديليفري", "استلام", "عنوان", "شارع",
+            "مواعيد", "تفتحوا", "تقفلوا", "فاتحين", "حاله", "الغاء", "الغي", "كنسل", "تعديل", "غير",
+            "حساسيه", "مكونات", "عروض", "عرض", "خصم", "حساب", "فاتوره", "اجمالي", "ضريبه",
+            "مقبلات", "مشروبات", "حلويات", "صوص", "ثوميه", "توميه", "بطاطس", "جبنه", "شاورما",
+            "برجر", "بيتزا", "كنافه", "بيبسي", "كولا", "عصير", "مياه", "ميه",
+            "موظف", "مدير", "بشري", "مطبخ", "المطبخ", "جائع", "جعان",
+            "menu", "order", "food", "price", "delivery", "pickup", "cancel", "status",
+            "allergen", "allergy", "hours", "restaurant", "human", "manager", "staff",
+        }
+        if words & in_scope_keywords:
+            return None
+
+        # Check overlap with live restaurant menu item names
+        all_items = await self._ensure_menu_cache()
+        for it in all_items:
+            it_norm = self._normalize_dish_matching_text(it.get("name", ""))
+            if not it_norm:
+                continue
+            if it_norm in norm:
+                return None
+            it_tokens = {w for w in it_norm.split() if len(w) >= 4}
+            if it_tokens & words:
+                return None
+
+        # 4. Detect clear off-topic requests (coding, math, weather, sports, politics, trivia, jokes, medical/legal)
+        off_topic_phrases = (
+            "كود بايثون", "كود جافا", "اكتبلي كود", "اكتب كود", "برنامج بايثون", "برمجه", "البرمجه",
+            "درجه الحراره", "حاله الطقس", "الطقس", "الجو عامل", "الجو النهارده", "مطر",
+            "ماتش", "مباراه", "كره القدم", "الاهلي", "الزمالك", "الدوري", "كاس العالم", "المنتخب",
+            "عاصمه", "رئيس", "انتخابات", "سياسه", "السياسه", "اخبار العالم", "سعر الدولار", "البورصه",
+            "احكيلي نكته", "قولي نكته", "نكته", "قصيده", "شعر", "قصه قبل النوم", "حدوته",
+            "مساله رياضيه", "معادله", "الاعداد الاوليه", "الجذر التربيعي", "احسبلي", "واجب المدرسه", "امتحان",
+            "علاج", "دواء", "صداع", "استشاره طبيه", "استشاره قانونيه", "محامي",
+            "ترجملي", "ترجمه", "فيلم", "مسلسل", "اغنيه",
+            "write code", "python code", "javascript", "html", "sql query", "weather", "temperature",
+            "football", "soccer", "politics", "president", "capital of", "tell me a joke", "poem",
+            "solve this math", "prime numbers", "homework", "medical advice", "stock market",
+        )
+        if any(p in norm or p in lower for p in off_topic_phrases):
+            return refusal
+
+        # Pure arithmetic expressions like "5 + 7" or "25 * 4"
+        if re.search(r"\b\d+\s*[\+\-\*/×÷]\s*\d+\b", raw) and not words & {"واحد", "اتنين", "اثنين"}:
+            return refusal
+
+        return None
+
+    async def _find_ambiguous_menu_candidates(
+        self, item_name: str, requested_size: Optional[str] = None
+    ) -> dict:
+        """Deterministic Guardrail 2: Detect incomplete/cut-off speech or multi-item menu ambiguity."""
+        raw = str(item_name or "").strip()
+        if not raw:
+            return {
+                "ambiguous": True,
+                "incomplete": True,
+                "candidates": [],
+                "clarification_question": "عذراً لم أسمع اسم الصنف بوضوح، أي صنف من القائمة تودون طلبه؟",
+            }
+
+        all_items = await self._ensure_menu_cache()
+        avail_items = [it for it in all_items if it.get("is_available", True)]
+        raw_lower = raw.lower()
+        norm_query = self._normalize_dish_matching_text(raw)
+
+        # Exact normalized match to an existing item is never ambiguous
+        for it in all_items:
+            if it["name"].lower() == raw_lower or self._normalize_dish_matching_text(it["name"]) == norm_query:
+                return {"ambiguous": False, "incomplete": False, "candidates": [it], "clarification_question": None}
+
+        strip_tokens = {
+            "واحد", "واحده", "اتنين", "اثنين", "اتنان", "تنين", "جوز",
+            "تلاته", "ثلاثه", "تلات", "ثلاث", "تلت",
+            "اربعه", "اربع", "خمسه", "خمس", "سته", "ست", "سبعه", "سبع",
+            "تمانيه", "ثمانيه", "تمن", "ثمان", "تسعه", "تسع", "عشره", "عشر",
+            "حجم", "مقاس", "كبير", "كبيره", "وسط", "متوسط", "متوسطه", "صغير", "صغيره",
+            "لارج", "ميديم", "سمول", "large", "medium", "small",
+            "عاوز", "عايز", "اريد", "ممكن", "هات", "ضيف", "اضف", "صنف", "حاجه", "طلب", "اوردر", "من", "في", "على",
+        }
+        stripped_words = [
+            w for w in norm_query.translate(_ARABIC_DIGITS_MAP).split()
+            if w not in strip_tokens and not w.isdigit()
+        ]
+        stripped_query = " ".join(stripped_words).strip()
+
+        # Incomplete / cut-off fragment (e.g. single letter or only filler/quantity words)
+        if not stripped_query or len(stripped_query.replace(" ", "")) < 2:
+            return {
+                "ambiguous": True,
+                "incomplete": True,
+                "candidates": [],
+                "clarification_question": "عذراً لم يكتمل اسم الصنف، هل يمكنكم تحديد اسم الصنف المقصود من القائمة؟",
+            }
+
+        # Preserve unambiguous shorthand for mix shawarma when uniquely mapped
+        if stripped_query in ("ميكس", "شاورما ميكس", "وجبه ميكس", "وجبه شاورما ميكس"):
+            mix_matches = [it for it in avail_items if "ميكس" in self._normalize_dish_matching_text(it["name"])]
+            if len(mix_matches) == 1:
+                return {"ambiguous": False, "incomplete": False, "candidates": mix_matches, "clarification_question": None}
+
+        eff_size = (
+            str(requested_size).strip() if requested_size and str(requested_size).strip() else None
+        ) or self._extract_size_hint_from_phrase(raw)
+
+        def _supports_size(cand: dict) -> bool:
+            variants = cand.get("size_variants") or []
+            if not variants or not eff_size:
+                return False
+            valid_names = {v.get("size") for v in variants if v.get("size")}
+            resolved = self._resolve_size_variant(eff_size, variants)
+            return bool(resolved and resolved in valid_names)
+
+        # Collect all available items matching the query tokens / substring
+        sub_matches: list[dict] = []
+        q_tokens = [w for w in stripped_words if len(w) >= 2]
+        for it in avail_items:
+            norm_it = self._normalize_dish_matching_text(it["name"])
+            if not norm_it:
+                continue
+            if stripped_query in norm_it or norm_it in stripped_query:
+                sub_matches.append(it)
+            elif q_tokens and all(tok in norm_it for tok in q_tokens):
+                sub_matches.append(it)
+
+        # Apply the same size-variant narrowing if caller explicitly specified a size
+        pool = sub_matches
+        if len(pool) >= 2 and eff_size:
+            sized_pool = [c for c in pool if _supports_size(c)]
+            if len(sized_pool) == 1:
+                return {"ambiguous": False, "incomplete": False, "candidates": sized_pool, "clarification_question": None}
+            if sized_pool:
+                pool = sized_pool
+
+        # Exclude fatteh/box/mix specialties if caller didn't mention them, UNLESS that leaves 0 items
+        if len(pool) >= 2:
+            q_check = f"{norm_query} {stripped_query}"
+            narrowed = [
+                c for c in pool
+                if (
+                    ("فته" not in self._normalize_dish_matching_text(c["name"]) or "فته" in q_check)
+                    and ("بوكس" not in self._normalize_dish_matching_text(c["name"]) or "بوكس" in q_check or "عائلي" in q_check)
+                    and ("ميكس" not in self._normalize_dish_matching_text(c["name"]) or "ميكس" in q_check)
+                )
+            ]
+            if narrowed:
+                pool = narrowed
+
+        # Trigger disambiguation when a generic/under-specified query matches >= 2 distinct menu items
+        if len(pool) >= 2:
+            if len(q_tokens) >= 3:
+                return {"ambiguous": False, "incomplete": False, "candidates": pool, "clarification_question": None}
+
+            top_cands = pool[:3]
+            cand_names = [c["name"] for c in top_cands]
+            if len(cand_names) == 2:
+                opts_str = f"{cand_names[0]} أم {cand_names[1]}"
+            else:
+                opts_str = f"{cand_names[0]} أم {cand_names[1]} أم {cand_names[2]}"
+            return {
+                "ambiguous": True,
+                "incomplete": False,
+                "candidates": top_cands,
+                "clarification_question": f"للتأكيد، هل تقصدون {opts_str}؟",
+            }
+
+        return {"ambiguous": False, "incomplete": False, "candidates": pool, "clarification_question": None}
 
     async def _tool_get_menu(self) -> dict:
         menu = await self.menu_service.get_full_menu(self.restaurant_id, self.tenant_id)
@@ -4070,9 +4366,12 @@ class AIOrchestrator:
                     continue
                 if any(w in {"صنف", "اصناف", "اضافات", "الطلب", "الاوردر", "اوردر"} for w in tail_words):
                     continue
+                is_valid_note, validated_label = validate_item_special_instructions(label)
+                if not is_valid_note or not validated_label:
+                    continue
                 if norm_label not in seen_norm:
                     seen_norm.add(norm_label)
-                    extracted.append(label)
+                    extracted.append(validated_label)
         return extracted
 
     @staticmethod
@@ -4215,21 +4514,37 @@ class AIOrchestrator:
         raw_modifiers: Optional[list],
         raw_special_instructions: Optional[str],
         menu_item: Optional[dict],
+        rejected_out: Optional[list[str]] = None,
     ) -> tuple[list[dict], Optional[str]]:
-        """Resolve requested modifiers & special instructions against menu_item['modifier_groups']."""
+        """Resolve requested modifiers & special instructions against menu_item['modifier_groups'], validating culinary notes."""
         modifiers: list[dict] = []
         seen_mod_norms: set[str] = set()
         extra_notes: list[str] = []
         seen_note_norms: set[str] = set()
+        allowed_mod_names: list[str] = []
+        if menu_item:
+            for mg in menu_item.get("modifier_groups", []):
+                for opt in mg.get("options", []):
+                    if opt.get("name"):
+                        allowed_mod_names.append(str(opt["name"]))
 
         def _append_note(note_val: str) -> None:
             cleaned = self._normalize_addon_label(note_val)
             if not cleaned:
+                if rejected_out is not None and str(note_val or "").strip():
+                    rejected_out.append(str(note_val).strip())
                 return
-            n_key = normalize_arabic_text(cleaned) or cleaned.lower()
+            is_valid, valid_note = validate_item_special_instructions(
+                cleaned, allowed_modifier_names=allowed_mod_names
+            )
+            if not is_valid or not valid_note:
+                if rejected_out is not None:
+                    rejected_out.append(cleaned)
+                return
+            n_key = normalize_arabic_text(valid_note) or valid_note.lower()
             if n_key not in seen_note_norms and n_key not in seen_mod_norms:
                 seen_note_norms.add(n_key)
-                extra_notes.append(cleaned)
+                extra_notes.append(valid_note)
 
         if raw_special_instructions and str(raw_special_instructions).strip():
             for raw_part in re.split(r"[،,;؛]+", str(raw_special_instructions)):
@@ -4289,11 +4604,20 @@ class AIOrchestrator:
                         "modifier_option_id": resolved_opt_id,
                     })
             elif is_removal or explicit_opt_id:
-                m_key = normalize_arabic_text(clean_label) or clean_label.lower()
+                is_valid_rem, valid_rem = (
+                    (True, clean_label)
+                    if explicit_opt_id
+                    else validate_item_special_instructions(clean_label, allowed_modifier_names=allowed_mod_names)
+                )
+                if not is_valid_rem or not valid_rem:
+                    if rejected_out is not None:
+                        rejected_out.append(clean_label)
+                    continue
+                m_key = normalize_arabic_text(valid_rem) or valid_rem.lower()
                 if m_key not in seen_mod_norms:
                     seen_mod_norms.add(m_key)
                     modifiers.append({
-                        "name": clean_label,
+                        "name": valid_rem,
                         "price_adjustment": 0.0 if is_removal else explicit_price,
                         "is_removal": is_removal,
                         "modifier_option_id": explicit_opt_id,
@@ -4354,14 +4678,27 @@ class AIOrchestrator:
         return -1, None
 
     async def _tool_add_order_item(self, args: dict) -> dict:
+        item_name = args.get("item_name", "")
+        raw_size = args.get("size")
+
+        # Guardrail 2: Never guess or mutate DB when item name is incomplete or matches multiple menu variants
+        ambig = await self._find_ambiguous_menu_candidates(item_name, requested_size=raw_size)
+        if ambig.get("ambiguous") or ambig.get("incomplete"):
+            cand_names = [c["name"] for c in ambig.get("candidates", [])]
+            return {
+                "success": False,
+                "needs_clarification": True,
+                "error": "INCOMPLETE_ITEM" if ambig.get("incomplete") else "AMBIGUOUS_ITEM",
+                "candidates": cand_names,
+                "clarification_question": ambig.get("clarification_question"),
+            }
+
         if not self.current_order_id:
             # Auto-create draft
             draft_result = await self._tool_create_order_draft(order_type="pickup")
             if "error" in draft_result:
                 return draft_result
 
-        item_name = args.get("item_name", "")
-        raw_size = args.get("size")
         menu_item = await self._resolve_menu_item(item_name, requested_size=raw_size)
 
         if not menu_item:
@@ -4385,11 +4722,13 @@ class AIOrchestrator:
             if spoken_notes:
                 raw_mods_arg = spoken_notes
 
-        # Process modifiers against menu_item["modifier_groups"] using Arabic normalization
+        # Guardrail 3: Validate culinary modifiers & special instructions (strip gibberish/off-topic notes)
+        rejected_notes: list[str] = []
         modifiers, merged_instructions = self._resolve_modifiers_and_notes(
             raw_mods_arg,
             raw_spec_arg,
             menu_item,
+            rejected_out=rejected_notes,
         )
 
         resolved_qty = _coerce_positive_qty(args.get("quantity", 1))
@@ -4421,6 +4760,12 @@ class AIOrchestrator:
                 "modifiers": display_mods,
                 "special_instructions": merged_instructions or "",
             }
+            if rejected_notes:
+                result_dict["rejected_notes"] = rejected_notes
+                result_dict["note_clarification_needed"] = True
+                result_dict["note_clarification_question"] = (
+                    "عذراً لم أفهم الإضافة المطلوبة بوضوح، ماذا تودون كتابته تحديداً على الصنف؟"
+                )
 
             try:
                 order = await self.order_engine.get_order(self.current_order_id, self.tenant_id)
@@ -4512,11 +4857,13 @@ class AIOrchestrator:
                     raw_mods_arg = spoken_notes
                     has_mod_arg = True
 
+            rejected_notes: list[str] = []
             if has_mod_arg:
                 new_mods, new_merged_notes = self._resolve_modifiers_and_notes(
                     raw_mods_arg,
                     raw_spec_arg,
                     menu_item,
+                    rejected_out=rejected_notes,
                 )
                 new_notes_list = [
                     s.strip() for s in re.split(r"[،,;؛]+", new_merged_notes or "") if s.strip()
@@ -4582,7 +4929,7 @@ class AIOrchestrator:
                 getattr(item, "modifiers", None) or [],
                 getattr(item, "special_instructions", None),
             )
-            return {
+            mod_result = {
                 "success": True,
                 "item_name": item.name,
                 "item_number": idx + 1,
@@ -4593,6 +4940,13 @@ class AIOrchestrator:
                 "message": "Item updated",
                 "new_total": float(round(float(item.item_total or 0.0), 2)),
             }
+            if rejected_notes:
+                mod_result["rejected_notes"] = rejected_notes
+                mod_result["note_clarification_needed"] = True
+                mod_result["note_clarification_question"] = (
+                    "عذراً لم أفهم الإضافة المطلوبة بوضوح، ماذا تودون كتابته تحديداً على الصنف؟"
+                )
+            return mod_result
         except ValueError as e:
             return {"error": str(e)}
 
