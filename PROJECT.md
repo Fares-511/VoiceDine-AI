@@ -1,10 +1,10 @@
 # Project: VoiceDine AI — Restaurant Voice Call Center
 
-*Last synchronized: `2026-11-28`*
+*Last synchronized: `2026-12-14`*
 
 ## Architecture
-- **Backend**: FastAPI, SQLAlchemy (SQLite in WAL mode locally / PostgreSQL 16 in Docker), Redis Pub/Sub (with FakeRedis fallback), Pydantic v2 schemas, JWT auth with RBAC (`require_role` + `enforce_restaurant_scope`) and venue-scoped demo session tokens, OpenAI/Groq LLM + Groq `whisper-large-v3-turbo` STT fallback + deterministic Egyptian Arabic (`ar-EG`) fallback, **Hybrid Menu RAG** (`menu_rag.py` — NumPy subword/culinary vectors + BM25 + RapidFuzz RRF), `OrderedDict` LRU neural TTS (`Edge-TTS` / `ElevenLabs`), and Local POS connector.
-- **Frontend**: Next.js 14 (App Router), React, Tailwind CSS, Lucide icons, Web Speech API (`420ms` post-`isFinal` debounce) + `MediaRecorder` fallback / streaming WebSocket voice client with server-side `barge_in`, typed fallback, live `ai_notes`/RAG menu editor, and `VenueProvider` context.
+- **Backend**: FastAPI, SQLAlchemy (SQLite in WAL mode locally / PostgreSQL 16 in Docker), Redis Pub/Sub (with FakeRedis fallback), Pydantic v2 schemas, JWT auth with RBAC (`require_role` + `enforce_restaurant_scope`) and venue-scoped demo session tokens, OpenAI/Groq LLM + Groq `whisper-large-v3-turbo` STT fallback + deterministic Egyptian Arabic (`ar-EG`) fallback, **3 Strict AI Guardrails** (domain/prompt-injection refusal, zero-guessing disambiguation, culinary note validation), **Hybrid Menu RAG** (`menu_rag.py` — NumPy subword/culinary vectors + BM25 + RapidFuzz RRF), `OrderedDict` LRU male-only parallel sentence neural TTS (`Edge-TTS` with per-voice cooldown & circuit breaker / `OpenAI tts-1` / `ElevenLabs`), and Local POS connector.
+- **Frontend**: Next.js 14 (App Router), React, Tailwind CSS, `IBM Plex Sans Arabic` + `Inter` + `JetBrains Mono`, Lucide icons, Web Speech API + `MediaRecorder` Groq Whisper fallback with watchdog, laptop speaker anti-echo gate + headset full-duplex `barge_in`, single-channel serialized playback, Manager RBAC login modal, live `ai_notes`/RAG menu editor, and `VenueProvider` context.
 - **AST Knowledge Graph**: Graphify CLI (`graphify-out/`).
 
 ## Feature Inventory
@@ -38,6 +38,7 @@
 | 26 | Hybrid Menu RAG & Per-Item `ai_notes` | `backend/app/ai/menu_rag.py` (NumPy subword + culinary concept vectors + BM25 + RapidFuzz via RRF with 30s freshness TTL), `search_menu` tool (`15` in `RESTAURANT_TOOLS` / `8` in `ACTIVE_VOICE_TOOLS`), compact `< 1,450`-char static prompt, `GET .../menu/rag-search`, `PATCH .../menu/items/{item_id}`, and live `ai_notes` editor + RAG search bar in `/menu` | M7 | CR-06 |
 | 27 | P0/P1 Production Hardening | Per-turn isolated `AsyncSessionLocal()` with barge-in rollback + `anyio.CancelScope(shield=True)` disconnect cleanup (`ABANDONED`/`COMPLETED`) + `22s` silence watchdog, mid-turn failover idempotency, `DEMO_USER` RBAC lockdown (`require_role` + `enforce_restaurant_scope`), authenticated `/voice/caller-lookup`, trusted-proxy `X-Forwarded-For`, `Permissions-Policy: microphone=(self)`, deterministic `delivery_fee` (`25 EGP`) & `discount_amount`, Groq `whisper-large-v3-turbo` STT fallback, `OrderedDict` LRU TTS cache + startup filler pre-warm + `#1005`/fractional EGP TTS normalization, and `420ms` post-`isFinal` debounce + server-side `barge_in` + `MediaRecorder` fallback | M8 | CR-07 |
 | 28 | Live Invoice Registration, Spoken Add-Ons & KDS `ACCEPTED` Dispatch | Empty-cart ground truth + `_reconcile_unregistered_items_after_llm`, spoken add-on normalization (`"بس يزود جبنة"` ➔ `"زيادة جبنة"`) & deterministic extraction printed under each item on POS receipt & KDS, `ACCEPTED` KDS prep column + `ORDER_ACCEPTED` Pub/Sub + logged-in Owner WS auth + 1-click KDS bump (`ACCEPTED` ➔ `READY` ➔ `COMPLETED`) | M9 | CR-08 |
+| 29 | Strict AI Guardrails, Male-Only Parallel TTS, Anti-Echo & 5-Page UX Polish | 3 Strict AI Guardrails (off-topic/prompt-injection refusal, zero-guessing disambiguation, culinary note validation; Suite 14), fallback single-item resolution fix, single-channel male-only parallel sentence TTS (`_split_tts_sentences` + per-voice cooldown + OpenAI `tts-1` fallback), laptop speaker anti-echo gate + Spacebar/button interrupt + headset full-duplex barge-in, `60s` WS watchdog + `15s` keepalive, Manager RBAC login modal + 86'ing DB commit, and `IBM Plex Sans Arabic` 5-page visual polish | M10 | CR-09 |
 
 ## Milestones
 | # | Name | Scope | Dependencies | Status |
@@ -51,6 +52,7 @@
 | 7 | M7: Hybrid Menu RAG & Per-Item `ai_notes` | `menu_rag.py`, `tools.py`, `prompt_builder.py`, `orchestrator.py`, `menus.py`, `menu.py`, `menu/page.tsx`, `seed.py`, `test_menu_rag.py` | M6 | DONE |
 | 8 | M8: Architectural Audit P0/P1 Production Hardening | `voice.py`, `orchestrator.py`, `security.py`, `main.py`, `order_engine.py`, `restaurant.py`, `tts_service.py`, `live-calls/page.tsx`, `test_audit_remediation.py` | M7 | DONE |
 | 9 | M9: Live Invoice Registration, Spoken Item Add-Ons & KDS `ACCEPTED` Dispatch | `orchestrator.py`, `arabic_speech_normalizer.py`, `order_engine.py`, `orders.py`, `live-calls/page.tsx`, `orders/page.tsx`, `test_audit_remediation.py`, `requirements.txt`, `docker-compose.yml`, `Makefile`, `run.ps1`, docs | M8 | DONE |
+| 10 | M10: Strict AI Guardrails, Male-Only Parallel TTS, Anti-Echo & 5-Page UX Polish | `orchestrator.py`, `prompt_builder.py`, `tools.py`, `arabic_speech_normalizer.py`, `tts_service.py`, `voice.py`, `main.py`, `menu_service.py`, `orders.py`, `AppShell.tsx`, `layout.tsx`, `globals.css`, `live-calls/page.tsx`, `orders/page.tsx`, `calls/page.tsx`, `menu/page.tsx`, `page.tsx`, `test_audit_remediation.py` | M9 | DONE |
 
 ## Interface Contracts
 
@@ -77,7 +79,7 @@
 - `await self.db.commit()` runs before `publish_kds_event("ORDER_ACCEPTED", ...)` so KDS tickets land immediately in the `ACCEPTED` prep column for 1-click bump (`ACCEPTED` ➔ `READY` ➔ `COMPLETED`).
 
 ### Voice Flow ↔ Session Isolation, Reconciliation & Barge-In
-- `WS /api/v1/voice/ws` allocates an isolated `AsyncSessionLocal()` per voice turn (rolling back cleanly on `barge_in`), guards disconnect cleanup (`ABANDONED` / `COMPLETED`) inside `anyio.CancelScope(shield=True)`, runs a `22s` silence watchdog, and supports Groq `whisper-large-v3-turbo` fallback for `MediaRecorder` audio chunks.
+- `WS /api/v1/voice/ws` allocates an isolated `AsyncSessionLocal()` per voice turn (rolling back cleanly on `barge_in`), guards disconnect cleanup (`ABANDONED` / `COMPLETED`) inside `anyio.CancelScope(shield=True)`, runs a `60s` silence watchdog with `15s` client `keepalive` heartbeats, splits replies into parallel ordered male-only TTS sentences (`_split_tts_sentences`), and supports Groq `whisper-large-v3-turbo` fallback for `MediaRecorder` audio chunks.
 - Post-LLM reconcilers enforce empty-cart ground truth, `_reconcile_unregistered_items_after_llm` (catching any spoken dish + normalized add-on note like `"بس يزود جبنة"` ➔ `"زيادة جبنة"` missed by the LLM), mid-turn failover idempotency, and `_reconcile_confirmation_after_llm`.
 - Escalation tool `escalate_to_human(reason, priority)` registers an in-app escalation ticket and responds truthfully without claiming to dial a phone.
 
